@@ -28,7 +28,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 
-from state import BASE, key_parts, load_config, parse_ids
+from state import BASE, channel_ids, key_parts, load_config, server_prompt
 
 DEFAULT_CLAUDE_MODEL = "claude-haiku-4-5-20251001"
 MEMORY_PATH = BASE / "memory.json"
@@ -121,6 +121,38 @@ FRESH_RE = re.compile(
     r"\b(latest|newest|current(ly)?|right now|today|tonight|this (week|month|year)|recent(ly)?"
     r"|price|cost|how much|news|release[ds]?|version|update[ds]?|score|weather|stock"
     r"|who (won|is the)|when (is|does|will)|20[2-3]\d)\b", re.I)
+# "anything else?"-style endings: Steve is a chat member, not a help desk
+OFFER_RE = re.compile(
+    r"^(?:\W*)(?:"
+    r"(?:please |just )?(?:let me know|feel free|don'?t hesitate)\b"
+    r"|(?:so,? )?(?:how|what) (?:else )?can i (?:help|assist|do for you)"
+    r"|(?:is there )?anything else\b"
+    r"|(?:do you |would you |if you )?(?:need|want|have) (?:anything|any(?: other| more)? (?:help|questions?))"
+    r"|if you (?:need|want|have) (?:anything|any(?:thing)? (?:else|more|other))"
+    r"|(?:would you like|do you want|want) me to\b"
+    r"|(?:i )?hope (?:this|that) helps"
+    r"|happy to help"
+    r"|(?:i'?m )?here (?:to help|if you need)"
+    r")", re.I)
+_SENTENCE_RE = re.compile(r"[^.!?\n]+[.!?]*")
+
+
+def strip_offers(reply):
+    """Drop trailing sentences that only offer more help ("Let me know if you
+    need anything else.", "Want me to look that up?"). Cuts the original text,
+    so code and line breaks before the cut are untouched; keeps the reply as
+    is if nothing else would be left."""
+    text = reply.strip()
+    spans = [m for m in _SENTENCE_RE.finditer(text) if m.group().strip()]
+    cut = None
+    for m in reversed(spans[1:]):
+        if OFFER_RE.match(m.group().strip()):
+            cut = m.start()
+        else:
+            break
+    return text[:cut].rstrip() if cut is not None else text
+
+
 NUDGE = ("You said you'd look it up but didn't call a tool. Call web_search (or fetch_url) "
          "now, or answer directly if you already know.")
 TOOL_NOTE = (
@@ -313,14 +345,14 @@ class Brain:
 
     def system_prompt_for(self, key, cfg):
         """Personality for this conversation: a server's own prompt
-        (discord.guildPrompts, keyed by server ID) wins; then the
-        always-respond channels' prompt; then the active mode's prompt."""
+        (discord.servers.<id>.systemPrompt) wins; then the always-respond
+        channels' prompt; then the active mode's prompt."""
         dcfg = cfg.get("discord", {})
         gid, cid = key_parts(key)
-        guild_prompt = str((dcfg.get("guildPrompts") or {}).get(str(gid), "") or "").strip() if gid else ""
+        guild_prompt = server_prompt(dcfg, gid)
         if guild_prompt:
             return guild_prompt
-        if cid and cid in parse_ids(dcfg.get("alwaysRespondChannelId")):
+        if cid and cid in channel_ids(dcfg, "alwaysRespondChannelId"):
             fun_prompt = (dcfg.get("alwaysRespondSystemPrompt") or "").strip()
             if fun_prompt:
                 return fun_prompt
@@ -376,6 +408,8 @@ class Brain:
             return None
         # strip "[... says]:" prefixes the model sometimes echoes back
         reply = re.sub(r"^\[.*?\]:\s*", "", reply.strip()).strip()
+        if ai_cfg.get("stripOffers", True):
+            reply = strip_offers(reply)
         self._remember(key, prompt, reply, ai_cfg)
         return reply
 

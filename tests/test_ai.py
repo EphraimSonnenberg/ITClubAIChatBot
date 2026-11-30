@@ -546,3 +546,26 @@ class LocalPreSearch(_OllamaBase):
     def test_stale_knowledge_answer_gets_nudged(self):
         self.assertTrue(ai.PROMISE_RE.search("The latest version as of my last update is 3.10.0."))
         self.assertTrue(ai.PROMISE_RE.search("Based on my knowledge cutoff, it's X."))
+
+
+class StripOffers(unittest.TestCase):
+    def test_trailing_offers_removed(self):
+        cases = {
+            "Hello Sam. How can I assist you today?": "Hello Sam.",
+            "You're welcome, Sam. If you need anything else, feel free to ask.": "You're welcome, Sam.",
+            "16GB is enough for most games. Let me know if you have any other questions!": "16GB is enough for most games.",
+            "not much, just chillin. got any news? want me to roast someone?": "not much, just chillin. got any news?",
+            "Use a switch for LAN ports. Hope this helps! Anything else?": "Use a switch for LAN ports.",
+            "Reseat the RAM.\nIs there anything else I can help with?": "Reseat the RAM.",
+            "Python 3.15 is current. Would you like me to search for release notes?": "Python 3.15 is current.",
+        }
+        for before, after in cases.items():
+            self.assertEqual(ai.strip_offers(before), after, before)
+
+    def test_real_content_kept(self):
+        for text in ("How can I reset my router? Hold the reset button for 10 seconds.",
+                     "Let me know what you think of tacos first. Tacos win.",
+                     "Feel free to ask.",                      # nothing else left: kept as is
+                     "Do you want the 8GB or 16GB model? The 16GB one is worth it.",
+                     "def f():\n    return 1"):
+            self.assertEqual(ai.strip_offers(text), text.strip(), text)
