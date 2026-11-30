@@ -432,7 +432,11 @@ async function api(path, body) {
   }
   const r = await fetch(path, opts);
   if (r.status === 401) { showLogin(); throw new AuthError('admin token required'); }
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  if (!r.ok) {
+    let detail = '';
+    try { detail = (await r.json()).error || ''; } catch (e) { /* not JSON */ }
+    throw new Error(detail || `HTTP ${r.status}`);
+  }
   return r.json();
 }
 
@@ -649,7 +653,8 @@ async function saveSecrets() {
     set('secret_token', ''); set('secret_claude', '');
     loadConfig();
   } catch (e) {
-    document.getElementById('secretsMsg').textContent = 'Save failed.';
+    document.getElementById('secretsMsg').textContent =
+      e instanceof AuthError ? 'Signed out — sign in and save again.' : `Not saved: ${e.message}`;
     document.getElementById('secretsMsg').className = 'msg err';
   }
 }
