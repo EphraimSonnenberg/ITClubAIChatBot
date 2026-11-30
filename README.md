@@ -152,6 +152,8 @@ state.py         # shared state + config loader
 setup.sh         # one-line install (deps, Vosk model, config.json from template)
 config.example.json # config template with secrets blanked - safe to commit
 config.json      # your real configuration (token, prompts, ports) - gitignored, never commit this
+VERSION          # current release version (updated by release-please, don't edit by hand)
+CHANGELOG.md     # release notes (written by release-please)
 chat_history.jsonl  # append-only log of every exchange (created on first reply)
 ```
 
@@ -166,3 +168,20 @@ admin UI/live display are reachable from other devices; set it back to
 | --- | --- |
 | 8788 | WebSocket → live display (Steve's lines) |
 | 8789 | HTTP → serves `/widget`, `/widget-config`, and `/admin` |
+
+## Releases
+
+Versions are `vMAJOR.MINOR.PATCH` and are made automatically by
+[release-please](https://github.com/googleapis/release-please) — don't edit
+`VERSION` or `CHANGELOG.md`, and don't tag or create releases by hand.
+
+- Start every commit message and PR title with `fix:` (bug fix, bumps PATCH)
+  or `feat:` (new feature, bumps MINOR). Use `feat!:` (or a `BREAKING CHANGE:`
+  footer) for breaking changes (bumps MAJOR). `docs:`, `chore:`, `ci:`,
+  `refactor:`, `test:`, `perf:` and `build:` are allowed too but don't make a
+  release on their own. A check on every PR enforces this.
+- Merge PRs with a **merge commit** (not squash), so every commit on the
+  branch reaches `main` as written.
+- release-please keeps one open "chore(main): release X.Y.Z" PR up to date.
+  Merge it when you want to ship: that updates `VERSION`, tags `vX.Y.Z` and
+  publishes the GitHub release.
