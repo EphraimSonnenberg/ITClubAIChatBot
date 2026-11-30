@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.2.0](https://github.com/coolguy1333/ITClubAIChatBot/compare/v1.1.2...v1.2.0) (2026-11-30)
+
+
+### Features
+
+* per-server memory with rolling summaries and per-server personality ([8d69be7](https://github.com/coolguy1333/ITClubAIChatBot/commit/8d69be795cf713555668c902c278625dd1b811a8))
+* summarize older messages into lasting per-conversation memory ([67c4f72](https://github.com/coolguy1333/ITClubAIChatBot/commit/67c4f72f637b209a6d3bee6dce324fdc8fc12cfd))
+
+
+### Bug Fixes
+
+* keep each server's conversations and always-respond channels apart ([7089b28](https://github.com/coolguy1333/ITClubAIChatBot/commit/7089b2855a97b6243d5a062ac8ebaf7c827bc793))
+
 ## [1.1.2](https://github.com/coolguy1333/ITClubAIChatBot/compare/v1.1.1...v1.1.2) (2026-11-30)
 
 
