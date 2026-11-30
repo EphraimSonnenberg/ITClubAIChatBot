@@ -110,7 +110,10 @@ Config lives in `config.json` (hot-reloaded on most paths):
   the model can call `web_search` (DuckDuckGo, free) and `fetch_url` itself
   whenever it needs current facts, up to `web.maxToolRounds` (5) per reply.
   Ollama models without tool support fall back to the old "look up X" /
-  pasted-link lookups.
+  pasted-link lookups. For the local model, questions that are clearly about
+  current facts ("latest", "price", "news", a year…) are searched first and
+  the results handed to it (`web.localPreSearch`, default on), and it's
+  nudged once if it promises to look something up without doing it.
 - **Never paying for Claude** — if Claude runs out of credit, hits a billing
   error or the account's spend cap, or the key is rejected, Steve pauses
   Claude for `ai.claudePauseMinutes` (360) and answers with the local Ollama

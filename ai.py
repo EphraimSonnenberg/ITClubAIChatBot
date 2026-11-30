@@ -104,7 +104,15 @@ PROMISE_RE = re.compile(
     r"|(would|do) you (like|want) me to|shall i|should i)\b[^.!?\n]{0,40}"
     r"\b(check|search|look|find|google|browse|research|verify)"
     r"|\b(don'?t|do not) have (direct |live |real-time |current )*access to "
-    r"(the internet|real-time|live|current|up-to-date)", re.I)
+    r"(the internet|real-time|live|current|up-to-date)"
+    r"|\bas of my (last|latest|most recent) (update|training|knowledge)"
+    r"|\bmy (knowledge|training)( data)? (cutoff|cut-off)", re.I)
+# questions that are almost always about current facts: for the small local
+# model, search first and hand it the results instead of trusting it to
+FRESH_RE = re.compile(
+    r"\b(latest|newest|current(ly)?|right now|today|tonight|this (week|month|year)|recent(ly)?"
+    r"|price|cost|how much|news|release[ds]?|version|update[ds]?|score|weather|stock"
+    r"|who (won|is the)|when (is|does|will)|20[2-3]\d)\b", re.I)
 NUDGE = ("You said you'd look it up but didn't call a tool. Call web_search (or fetch_url) "
          "now, or answer directly if you already know.")
 TOOL_NOTE = (
@@ -407,6 +415,15 @@ class Brain:
         results when it pastes a link or says "look up X")."""
         messages = list(history) + [{"role": "user", "content": prompt}]
         if use_tools:
+            question = re.sub(r"^\[[^\]]*\]:\s*", "", prompt).strip()
+            if (load_config().get("web", {}).get("localPreSearch", True)
+                    and FRESH_RE.search(question)):
+                from web import run_tool
+                found, err = run_tool("web_search", {"query": question[:200]})
+                if not err:
+                    messages[-1] = {"role": "user", "content": (
+                        f"{prompt}\n\n[Web search results for this question - use them, they're "
+                        f"newer than your training data; cite the source]:\n{found}")}
             try:
                 return self._ollama(ai_cfg, system_prompt + TOOL_NOTE, messages, tools=True)
             except _NoToolSupport:
