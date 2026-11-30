@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.2](https://github.com/coolguy1333/ITClubAIChatBot/compare/v1.1.1...v1.1.2) (2026-11-30)
+
+
+### Bug Fixes
+
+* search first for current-info questions on the local model ([3bf495e](https://github.com/coolguy1333/ITClubAIChatBot/commit/3bf495e8c9b8edbb375b9ddcd7d25eed2fd3a4f6))
+* search first for current-info questions on the local model ([5fe974d](https://github.com/coolguy1333/ITClubAIChatBot/commit/5fe974d7f17fa8a02898a400c2e1e0292ec158a5))
+
 ## [1.1.1](https://github.com/coolguy1333/ITClubAIChatBot/compare/v1.1.0...v1.1.1) (2026-11-30)
 
 
