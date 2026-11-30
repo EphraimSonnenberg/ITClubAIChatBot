@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.1.1](https://github.com/coolguy1333/ITClubAIChatBot/compare/v1.1.0...v1.1.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* allow one home channel per server in the home channel settings ([5f0d515](https://github.com/coolguy1333/ITClubAIChatBot/commit/5f0d515da45beb601c5c4fce1791020e348321e8))
+* also nudge when the local model offers to search or claims no web access ([51b5dff](https://github.com/coolguy1333/ITClubAIChatBot/commit/51b5dff1411cddc8813b634b0a9c40f805a3c513))
+* nudge the local model when it promises to search but doesn't ([a98863a](https://github.com/coolguy1333/ITClubAIChatBot/commit/a98863a61caed2ffa20623eae9080960250aa953))
+* one home channel per server and nudge the local model to search ([8e3b03e](https://github.com/coolguy1333/ITClubAIChatBot/commit/8e3b03e5b4a4772caf529bb4dbb5f3c5d636e3d5))
+
 ## [1.1.0](https://github.com/coolguy1333/ITClubAIChatBot/compare/v1.0.1...v1.1.0) (2026-11-30)
 
 
