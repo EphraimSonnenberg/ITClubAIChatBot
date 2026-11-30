@@ -293,8 +293,11 @@ class VoiceManager:
     # ---- join / leave ----
     async def join(self, channel, bot):
         self.loop = asyncio.get_running_loop()
+        # one voice channel per server: leave any other channel in THIS
+        # server, but stay in the other servers' home channels
         for vc in list(bot.voice_clients):
-            await vc.disconnect(force=True)
+            if vc.guild == channel.guild:
+                await vc.disconnect(force=True)
         vc = await channel.connect(cls=voice_recv.VoiceRecvClient)
         vc.listen(TranscriptionSink(self, vc, bot.user.id))
         self.reconnect_flags[channel.guild.id] = True

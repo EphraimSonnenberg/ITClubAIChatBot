@@ -33,6 +33,29 @@ LANG_EXT = {
 }
 
 
+def parse_ids(value):
+    """A Discord ID setting -> list of ID strings. Accepts one ID, a
+    comma/space-separated string of IDs (one per server Steve is in), a
+    number, or a list."""
+    if value is None:
+        return []
+    items = value if isinstance(value, (list, tuple)) else re.split(r"[,\s]+", str(value))
+    out = []
+    for item in items:
+        item = str(item).strip()
+        if item and item not in out:
+            out.append(item)
+    return out
+
+
+def home_for_guild(ids, guild):
+    """The home channel IDs (from `ids`) that belong to this guild."""
+    if guild is None:
+        return []
+    mine = {str(c.id) for c in getattr(guild, "channels", [])}
+    return [i for i in ids if i in mine]
+
+
 def _ext_for(lang):
     return LANG_EXT.get((lang or "").strip().lower(), "txt")
 
@@ -97,12 +120,19 @@ def create_bot(state, brain, broadcaster):
         return str(user_id) in ids
 
     bot.is_admin = is_admin
-    def channel_allowed(dcfg, channel_id):
-        # home lockdown: when enabled, Steve only talks in his home text channel
-        if dcfg.get("onlyHomeChannels") and dcfg.get("homeTextChannelId"):
-            return str(channel_id) == str(dcfg["homeTextChannelId"])
+    def channel_allowed(dcfg, channel_id, guild=None):
+        # home lockdown: when enabled, Steve only talks in his home text
+        # channel - one per server (homeTextChannelId can list several);
+        # a server with no home channel listed isn't locked down
+        homes = parse_ids(dcfg.get("homeTextChannelId"))
+        if dcfg.get("onlyHomeChannels") and homes:
+            here = home_for_guild(homes, guild) if guild is not None else homes
+            if here:
+                return str(channel_id) in here
         ids = [str(i) for i in dcfg.get("chatChannelIds", [])]
         return not ids or str(channel_id) in ids
+
+    bot.channel_allowed = channel_allowed
 
     async def show_on_stream(source, user, question, reply):
         await broadcaster.send({
@@ -143,19 +173,28 @@ def create_bot(state, brain, broadcaster):
             bot.tree.copy_global_to(guild=guild)
             await bot.tree.sync(guild=guild)
             print(f"[discord] slash commands synced to: {guild.name}")
-        # auto-join Steve's home voice channel if configured
+        # auto-join Steve's home voice channel(s) - one per server
         dcfg = load_config().get("discord", {})
-        home_vc = dcfg.get("homeVoiceChannelId", "")
-        if dcfg.get("autoJoinVoice") and home_vc:
-            try:
-                channel = bot.get_channel(int(home_vc))
-                if isinstance(channel, discord.VoiceChannel):
+        if dcfg.get("autoJoinVoice"):
+            joined_guilds = set()
+            for home_vc in parse_ids(dcfg.get("homeVoiceChannelId")):
+                try:
+                    channel = bot.get_channel(int(home_vc))
+                except ValueError:
+                    print(f"[voice] homeVoiceChannelId {home_vc!r} isn't a channel ID")
+                    continue
+                if not isinstance(channel, discord.VoiceChannel):
+                    print(f"[voice] homeVoiceChannelId {home_vc} is not a voice channel Steve can see")
+                    continue
+                if channel.guild.id in joined_guilds:
+                    print(f"[voice] skipping {channel.name}: already joined a home channel in {channel.guild.name}")
+                    continue
+                try:
                     await voice_mgr.join(channel, bot)
-                    print(f"[voice] auto-joined home channel: {channel.name}")
-                else:
-                    print(f"[voice] homeVoiceChannelId {home_vc} is not a voice channel")
-            except Exception as e:
-                print(f"[voice] auto-join failed: {e}")
+                    joined_guilds.add(channel.guild.id)
+                    print(f"[voice] auto-joined home channel: {channel.name} ({channel.guild.name})")
+                except Exception as e:
+                    print(f"[voice] auto-join of {channel.name} failed: {e}")
 
     @bot.event
     async def on_voice_state_update(member, before, after):
@@ -211,7 +250,7 @@ def create_bot(state, brain, broadcaster):
         always = bool(always_id) and str(cid) == always_id
         cooldown = int(dcfg.get("replyCooldownSeconds", 8))
 
-        if (mentioned or named or always or in_reply_thread) and channel_allowed(dcfg, check_cid):
+        if (mentioned or named or always or in_reply_thread) and channel_allowed(dcfg, check_cid, message.guild):
             # the always-respond channel and Steve's own reply-threads are
             # running conversations - never skip a message there due to
             # cooldown, or the chat/memory loses turns
@@ -333,11 +372,10 @@ def create_bot(state, brain, broadcaster):
             return
         channel = interaction.user.voice.channel
         dcfg = load_config().get("discord", {})
-        home_vc = dcfg.get("homeVoiceChannelId", "")
-        if (dcfg.get("onlyHomeChannels") and home_vc
-                and str(channel.id) != str(home_vc)):
+        homes = home_for_guild(parse_ids(dcfg.get("homeVoiceChannelId")), interaction.guild)
+        if dcfg.get("onlyHomeChannels") and homes and str(channel.id) not in homes:
             await interaction.response.send_message(
-                f"Steve only hangs out in <#{home_vc}> — join him there!",
+                f"Steve only hangs out in <#{homes[0]}> — join him there!",
                 ephemeral=True)
             return
         await interaction.response.defer()
