@@ -466,6 +466,12 @@ class OllamaNudge(OllamaTools):
         self.assertIn(ai.NUDGE, sent)
         self.assertEqual(sent.count(ai.NUDGE), 1)
 
+    def test_offers_and_no_access_claims_get_nudged(self):
+        for text in ("Would you like me to search for the latest price for you?",
+                     "I don't have direct access to real-time prices, but try Amazon.",
+                     "Do you want me to look that up?"):
+            self.assertTrue(ai.PROMISE_RE.search(text), text)
+
     def test_nudges_only_once(self):
         replies = [{"message": {"role": "assistant", "content": "Let me search for that."}}] * 2
         reply, chat, rt, _ = self.run_reply(replies)

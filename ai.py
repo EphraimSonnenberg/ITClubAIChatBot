@@ -100,8 +100,11 @@ MAX_TOOL_ROUNDS = 5          # web tool round-trips per reply (web.maxToolRounds
 # small local models sometimes promise to look something up instead of
 # calling the tool - spot that and tell them to actually call it
 PROMISE_RE = re.compile(
-    r"\b(let me|i'?ll|i will|i'?m going to|give me a (sec|second|moment))\b[^.!?\n]{0,40}"
-    r"\b(check|search|look|find|google|browse|research|verify)", re.I)
+    r"\b(let me|i'?ll|i will|i'?m going to|give me a (sec|second|moment)"
+    r"|(would|do) you (like|want) me to|shall i|should i)\b[^.!?\n]{0,40}"
+    r"\b(check|search|look|find|google|browse|research|verify)"
+    r"|\b(don'?t|do not) have (direct |live |real-time |current )*access to "
+    r"(the internet|real-time|live|current|up-to-date)", re.I)
 NUDGE = ("You said you'd look it up but didn't call a tool. Call web_search (or fetch_url) "
          "now, or answer directly if you already know.")
 TOOL_NOTE = (
