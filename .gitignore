@@ -22,3 +22,5 @@ gui_token.txt
 config.json.tmp
 .config.*.tmp
 claude_usage.json
+memory.json
+.memory.*.tmp

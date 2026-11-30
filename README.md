@@ -125,6 +125,20 @@ Config lives in `config.json` (hot-reloaded on most paths):
   auto-reload off / no payment method on the Anthropic account.
 - `discord.chatChannelIds` — list of channel IDs Steve may talk in;
   empty = all channels he can see
+- **One server at a time** — every server, channel, voice call and DM has
+  its own memory; nothing said in one server reaches another. `/reset` in a
+  server only clears that server. `homeTextChannelId`, `homeVoiceChannelId`
+  and `alwaysRespondChannelId` take one ID per server (comma-separated).
+- **Per-server personality** — `discord.guildPrompts` maps a server ID to
+  its own system prompt, e.g. `{"<server id>": "You are Steve, ..."}`; it
+  wins over the mode and always-respond prompts in that server.
+- **Memory that keeps building** — each conversation keeps the last
+  `ai.historyLength` (20) messages word for word; when it grows past that,
+  the older half is folded into a running summary (under `ai.summaryWords`,
+  250 words) that goes into every prompt. Prompts stay the same small size
+  forever. Summaries use Claude at low effort when it's usable, otherwise
+  the local model. Memory is saved in `memory.json` (gitignored, mode 600)
+  and survives restarts (`ai.persistMemory`, `ai.summarizeHistory`).
 
 ### Live display
 
