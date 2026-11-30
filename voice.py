@@ -267,6 +267,8 @@ class VoiceManager:
         self.loop = None                 # bot's event loop, set on join
         self.speaking = False
         self.reconnect_flags = {}        # guild_id -> bool
+        self.targets = {}                # guild_id -> channel Steve should be in
+        self._loops = {}                 # guild_id -> its one reconnect task
         self.last_transcription = {}     # display name -> last raw text
         self._model = None
         self._model_lock = threading.Lock()
@@ -292,22 +294,34 @@ class VoiceManager:
 
     # ---- join / leave ----
     async def join(self, channel, bot):
+        """Go to `channel` and stay there: it becomes this server's target,
+        and the server's single reconnect loop brings Steve back to it if
+        the connection drops."""
         self.loop = asyncio.get_running_loop()
+        gid = channel.guild.id
+        self.targets[gid] = channel
+        self.reconnect_flags[gid] = True
+        vc = await self._connect(channel, bot)
+        task = self._loops.get(gid)
+        if task is None or task.done():
+            self._loops[gid] = bot.loop.create_task(self._reconnect_loop(bot, channel.guild))
+        return vc
+
+    async def _connect(self, channel, bot):
         # one voice channel per server: leave any other channel in THIS
-        # server, but stay in the other servers' home channels
+        # server, but stay in the other servers' channels
         for vc in list(bot.voice_clients):
             if vc.guild == channel.guild:
                 await vc.disconnect(force=True)
         vc = await channel.connect(cls=voice_recv.VoiceRecvClient)
         vc.listen(TranscriptionSink(self, vc, bot.user.id))
-        self.reconnect_flags[channel.guild.id] = True
-        bot.loop.create_task(self._reconnect_loop(bot, channel))
         print(f"[voice] joined {channel.name} ({channel.id})")
         await self._set_channel_status(channel, "🎙️ Steve is listening")
         return vc
 
     async def leave(self, guild):
         self.reconnect_flags[guild.id] = False
+        self.targets.pop(guild.id, None)
         if guild.voice_client:
             channel = guild.voice_client.channel
             await guild.voice_client.disconnect(force=True)
@@ -324,14 +338,24 @@ class VoiceManager:
             print(f"[voice] couldn't set channel status (needs 'Set Voice "
                   f"Channel Status' permission + a recent discord.py): {e}")
 
-    async def _reconnect_loop(self, bot, channel):
+    async def _reconnect_loop(self, bot, guild):
+        """One per server. Reconnects to the server's CURRENT target if the
+        connection drops - never to a channel from an earlier join. If
+        someone drags Steve to another channel, that becomes the target."""
         await asyncio.sleep(5)
-        while self.reconnect_flags.get(channel.guild.id, False):
-            vc = discord.utils.get(bot.voice_clients, guild=channel.guild)
-            if vc is None or not vc.is_connected():
-                print(f"[voice] dropped - reconnecting to {channel.name}...")
+        while self.reconnect_flags.get(guild.id, False):
+            target = self.targets.get(guild.id)
+            if target is None:
+                break
+            vc = discord.utils.get(bot.voice_clients, guild=guild)
+            if vc is not None and vc.is_connected():
+                here = getattr(vc, "channel", None)
+                if here is not None and here.id != target.id:
+                    self.targets[guild.id] = here          # moved by someone: follow
+            else:
+                print(f"[voice] dropped - reconnecting to {target.name}...")
                 try:
-                    await self.join(channel, bot)
+                    await self._connect(target, bot)
                 except Exception as e:
                     print(f"[voice] reconnect failed: {e}")
                     await asyncio.sleep(10)
