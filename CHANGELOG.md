@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.3.2](https://github.com/coolguy1333/ITClubAIChatBot/compare/v1.3.1...v1.3.2) (2026-11-30)
+
+
+### Bug Fixes
+
+* keep Steve in voice instead of randomly leaving ([0af578f](https://github.com/coolguy1333/ITClubAIChatBot/commit/0af578f172c71c68a0babdc1b87c3975bd3b1bb4))
+* keep Steve in voice instead of randomly leaving ([6f4c6e4](https://github.com/coolguy1333/ITClubAIChatBot/commit/6f4c6e48eb69499c24033f59bd0e5198c43f23f3))
+
 ## [1.3.1](https://github.com/coolguy1333/ITClubAIChatBot/compare/v1.3.0...v1.3.1) (2026-11-30)
 
 
