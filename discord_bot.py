@@ -250,16 +250,30 @@ def create_bot(state, brain, broadcaster):
 
     @bot.event
     async def on_voice_state_update(member, before, after):
-        # leave automatically once everyone else has left the call - no
-        # point sitting in an empty voice channel listening to nobody
+        # once everyone else has left the channel Steve is in: with a home
+        # voice channel (and auto-join on) he stays in / goes back to it,
+        # otherwise he leaves - no point listening to an empty channel
         guild = member.guild
         vc = guild.voice_client
-        if not vc or not vc.is_connected():
+        if not vc or not vc.is_connected() or vc.channel is None:
             return
-        humans = [m for m in vc.channel.members if not m.bot]
-        if not humans:
-            print(f"[voice] {vc.channel.name} is empty - leaving")
-            await voice_mgr.leave(guild)
+        if any(not m.bot for m in vc.channel.members):
+            return
+        dcfg = load_config().get("discord", {})
+        homes = home_for_guild(channel_ids(dcfg, "homeVoiceChannelId"), guild)
+        if dcfg.get("autoJoinVoice") and homes:
+            if str(vc.channel.id) in homes:
+                return                                  # his home: he waits there
+            home = guild.get_channel(int(homes[0]))
+            if isinstance(home, discord.VoiceChannel):
+                print(f"[voice] {vc.channel.name} is empty - going back to {home.name}")
+                try:
+                    await voice_mgr.join(home, bot)
+                except Exception as e:
+                    print(f"[voice] going back to {home.name} failed: {e}")
+                return
+        print(f"[voice] {vc.channel.name} is empty - leaving")
+        await voice_mgr.leave(guild)
 
     @bot.event
     async def on_message(message):
