@@ -49,6 +49,9 @@
   },
   "widget": {
     "bindHost": "127.0.0.1",
+    "allowedHosts": [],
+    "allowFileOrigin": true,
+    "adminToken": "",
     "wsPort": 8788,
     "httpPort": 8789,
     "bubbleHideDelay": 12,

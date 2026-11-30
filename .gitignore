@@ -16,3 +16,8 @@ venv/
 # large model download (fetched by setup.sh) - match any vosk model folder,
 # not just today's default, so switching models never risks committing 1-2GB+
 vosk-model-en-us-*/
+
+# gui.py remembers the admin token here
+gui_token.txt
+config.json.tmp
+.config.*.tmp
