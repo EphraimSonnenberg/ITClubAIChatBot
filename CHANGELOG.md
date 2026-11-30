@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.3.3](https://github.com/coolguy1333/ITClubAIChatBot/compare/v1.3.2...v1.3.3) (2026-11-30)
+
+
+### Bug Fixes
+
+* stop logging a traceback for every port health check ([e6a9dee](https://github.com/coolguy1333/ITClubAIChatBot/commit/e6a9deebefde83f42f9288dd3a9fdb87f8c53ec6))
+* stop logging a traceback for every port health check ([05d08b8](https://github.com/coolguy1333/ITClubAIChatBot/commit/05d08b88b7883cd68e3a01efaeba9f0e747e561e))
+
 ## [1.3.2](https://github.com/coolguy1333/ITClubAIChatBot/compare/v1.3.1...v1.3.2) (2026-11-30)
 
 
