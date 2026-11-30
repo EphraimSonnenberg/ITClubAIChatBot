@@ -1,0 +1,25 @@
+# Basic checks on every PR and push to main: every Python file compiles and every shell script parses.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python files compile
+        run: python -m compileall -q *.py
+      - name: Shell scripts parse
+        run: for f in *.sh; do bash -n "$f"; done
+      - name: JSON files parse
+        run: for f in *.json; do python -m json.tool "$f" > /dev/null; done
