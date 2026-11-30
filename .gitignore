@@ -21,3 +21,4 @@ vosk-model-en-us-*/
 gui_token.txt
 config.json.tmp
 .config.*.tmp
+claude_usage.json
