@@ -24,6 +24,7 @@ import copy
 import hmac
 import ipaddress
 import json
+import re
 import secrets
 import shutil
 import socket
@@ -84,6 +85,26 @@ def _redact_secrets(cfg):
             safe[section][key] = ""
     safe["secretsSet"] = secrets_set
     return safe
+
+
+CLAUDE_KEY_RE = re.compile(r"^sk-ant-[A-Za-z0-9_-]{20,300}$")
+DISCORD_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{20,}$")
+
+
+def check_secret(kind, value):
+    """'' if `value` looks like a real secret of this kind, else why not.
+    Catches pasting the wrong thing (a whole page, a key ID, a client
+    secret) before it's saved."""
+    if kind == "claude":
+        if value.startswith(("sk-ant-admin", "sk-ant-oat")):
+            return "that's an Admin or OAuth key - use a normal API key (sk-ant-api03-...) from Console > API Keys"
+        if not CLAUDE_KEY_RE.match(value):
+            return ("that doesn't look like a Claude API key - it should start with sk-ant-api03- and have no "
+                    "spaces (copy it from Console > API Keys when you create it)")
+    if kind == "discord" and not DISCORD_TOKEN_RE.match(value):
+        return ("that doesn't look like a Discord bot token (three parts separated by dots, no spaces) - "
+                "copy it from Developer Portal > your app > Bot > Reset Token")
+    return ""
 
 
 def clean_servers(raw):
@@ -607,6 +628,10 @@ class _WidgetHandler(BaseHTTPRequestHandler):
         elif route == "/admin/secrets":
             token = str(data.get("discordBotToken") or "").strip()
             key = str(data.get("claudeApiKey") or "").strip()
+            problem = (token and check_secret("discord", token)) or (key and check_secret("claude", key))
+            if problem:
+                self._reject(400, problem)
+                return
 
             def apply(live):
                 if token:
@@ -615,6 +640,10 @@ class _WidgetHandler(BaseHTTPRequestHandler):
                     live.setdefault("ai", {})["claudeApiKey"] = key
             update_config(apply)
             note = "saved"
+            if key and ctx and getattr(ctx, "brain", None) is not None \
+                    and hasattr(ctx.brain, "_claude_paused_until"):
+                ctx.brain._claude_paused_until = 0.0      # try the new key on the next message
+                note = "saved - Steve will try the new Claude key on the next message"
             if token:
                 if _restart_service():
                     note = "saved - restarting Steve now to pick up the new token"

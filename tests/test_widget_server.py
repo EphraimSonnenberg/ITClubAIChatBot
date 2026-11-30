@@ -154,8 +154,7 @@ class HostAndOriginRules(unittest.TestCase):
         self.assertFalse(widget_server.origin_allowed("null", {"widget": {"allowFileOrigin": False}}))
 
 
-@unittest.skipUnless(HAVE_DEPS, "widget_server deps missing")
-class HttpApi(unittest.TestCase):
+class _HttpBase(unittest.TestCase):
     """Runs the real HTTP server on a free port against a temp config.json."""
 
     def setUp(self):
@@ -201,6 +200,10 @@ class HttpApi(unittest.TestCase):
     def auth(self):
         return {"X-Admin-Token": TOKEN}
 
+
+
+@unittest.skipUnless(HAVE_DEPS, "widget_server deps missing")
+class HttpApi(_HttpBase):
     # --- token ---
     def test_admin_api_needs_token(self):
         for path in ("/admin/config", "/admin/hardware", "/admin/log", "/admin/session"):
@@ -364,3 +367,40 @@ class WebSocketOrigin(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(HAVE_DEPS, "widget_server deps missing")
+class SecretChecks(unittest.TestCase):
+    def test_claude_keys(self):
+        c = widget_server.check_secret
+        self.assertEqual(c("claude", "sk-ant-api03-" + "A1b2_-" * 15), "")
+        for bad in ("hello there this is a page of text", "sk-ant-api03-abc def" + "x" * 30,
+                    "sk-ant-admin01-" + "x" * 40, "sk-ant-oat01-" + "x" * 40, "x" * 1159,
+                    "sk-ant-api03-ünicode" + "x" * 30):
+            self.assertTrue(c("claude", bad), bad[:30])
+
+    def test_discord_tokens(self):
+        c = widget_server.check_secret
+        # built from pieces so secret scanners don't mistake the test value for a real token
+        fake = ".".join(["x" * 24, "y" * 6, "z" * 38])
+        self.assertEqual(c("discord", fake), "")
+        for bad in ("not a token", "abc.def", "MTIz NDU2.Gab.cdefghijklmnopqrstuvwx"):
+            self.assertTrue(c("discord", bad), bad)
+
+
+@unittest.skipUnless(HAVE_DEPS, "widget_server deps missing")
+class SecretsEndpoint(_HttpBase):
+    def test_bad_claude_key_refused_with_reason(self):
+        status, _, body = self.req("/admin/secrets", {"claudeApiKey": "some pasted page text"}, self.auth())
+        self.assertEqual(status, 400)
+        self.assertIn("sk-ant-api03-", json.loads(body)["error"])
+        self.assertEqual(self.tc.read()["ai"]["claudeApiKey"], "")
+
+    def test_good_claude_key_saved_and_unpauses(self):
+        self.brain._claude_paused_until = 10 ** 9
+        key = "sk-ant-api03-" + "Ab1_" * 20
+        status, _, body = self.req("/admin/secrets", {"claudeApiKey": key}, self.auth())
+        self.assertEqual(status, 200)
+        self.assertEqual(self.tc.read()["ai"]["claudeApiKey"], key)
+        self.assertEqual(self.brain._claude_paused_until, 0.0)
+        self.assertIn("next message", json.loads(body)["note"])
