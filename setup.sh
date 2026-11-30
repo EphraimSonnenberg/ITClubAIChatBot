@@ -9,10 +9,30 @@
 #
 # Installs system + Python deps, grabs the Vosk speech model if missing,
 # and creates config.json from the template so first run doesn't crash.
+#
+# Options:
+#   --lan   when this run creates config.json, set widget.bindHost to
+#           0.0.0.0 so the admin UI / live display are reachable from other
+#           devices on the LAN (curl ... | bash -s -- --lan). An existing
+#           config.json's bindHost is never changed.
 set -e
 
 REPO_URL="${STEVE_REPO_URL:-https://github.com/coolguy1333/ITClubAIChatBot.git}"
 DIR="steve"
+LAN=0
+for arg in "$@"; do
+  case "$arg" in
+    --lan) LAN=1 ;;
+    -h|--help) sed -n '2,21p' "$0" 2>/dev/null || true; exit 0 ;;
+    *) echo "unknown option: $arg (see --help)"; exit 1 ;;
+  esac
+done
+# root in an LXC often has no sudo - only use it when we aren't root
+if [ "$(id -u)" -eq 0 ]; then SUDO=""; else SUDO="sudo"; fi
+CONFIG_CREATED=0
+# STEVE_SETUP_SKIP_DEPS=1 skips packages, the speech model and systemd and
+# only runs the update + config steps (used by the test suite)
+SKIP_DEPS="${STEVE_SETUP_SKIP_DEPS:-}"
 
 migrate_from_non_git() {
   # not a git checkout (old zip/manual install, or a non-git copy of the
@@ -46,6 +66,7 @@ merge(old, new)
 json.dump(new, open("config.json", "w"), indent=2)
 print("  carried over matching settings (including your bot token) from the old config.json")
 PYEOF
+    chmod 600 config.json
   fi
   echo "  old install backed up at: $(pwd)/../$BACKUP (delete it once you've confirmed the new one works)"
 }
@@ -55,12 +76,35 @@ if [ -f "run.py" ]; then
   # the latest from GitHub, one way or another, instead of trusting
   # whatever's already on disk
   if [ -d ".git" ]; then
-    echo "== existing git install detected - pulling latest from GitHub =="
-    if git fetch origin && git reset --hard origin/main; then
-      echo "  now on latest origin/main"
-    else
-      echo "  git pull failed (no network / repo issue?) - migrating to a fresh clone instead"
-      migrate_from_non_git
+    echo "== existing git install detected - updating from GitHub =="
+    # never throw away local work: refuse to update if tracked files were
+    # edited or there are local commits (config.json is gitignored, so it
+    # never counts as a local change)
+    if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+      echo "  refusing to update: this checkout has local changes:"
+      git status --short --untracked-files=no | sed 's/^/    /'
+      echo "  commit or stash them (git stash), or undo them (git checkout -- <file>), then re-run."
+      exit 1
+    fi
+    BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+    if [ "$BRANCH" != "main" ]; then
+      echo "  refusing to update: on branch '$BRANCH', not main (git checkout main, then re-run)"
+      exit 1
+    fi
+    if ! git fetch origin; then
+      echo "  git fetch failed (no network / repo issue?) - nothing changed; fix that and re-run"
+      exit 1
+    fi
+    BEFORE="$(git rev-parse HEAD)"
+    if ! git merge --ff-only origin/main; then
+      echo "  refusing to update: local commits that aren't on GitHub (main has diverged)."
+      echo "  push or drop them, then re-run."
+      exit 1
+    fi
+    echo "  now on latest origin/main"
+    if [ "$BEFORE" != "$(git rev-parse HEAD)" ] && [ -z "$STEVE_SETUP_REEXEC" ] && [ -f setup.sh ]; then
+      # run the freshly pulled setup.sh, not the old copy bash already loaded
+      STEVE_SETUP_REEXEC=1 exec bash ./setup.sh "$@"
     fi
   else
     echo "== not a git checkout - migrating to a fresh clone from GitHub =="
@@ -72,10 +116,11 @@ else
   cd "$DIR"
 fi
 
+if [ -z "$SKIP_DEPS" ]; then
 echo "== system packages (needs sudo) =="
 if command -v apt-get >/dev/null; then
-  sudo apt-get update -y
-  sudo apt-get install -y python3 python3-pip python3-venv ffmpeg espeak-ng libopus0 unzip wget
+  $SUDO apt-get update -y
+  $SUDO apt-get install -y python3 python3-pip python3-venv ffmpeg espeak-ng libopus0 unzip wget
 else
   echo "  (skipping - not a Debian/Ubuntu system; make sure Python 3.10+, ffmpeg, and unzip are installed)"
 fi
@@ -98,10 +143,13 @@ fi
 if [ -d "vosk-model-en-us-0.22-lgraph" ]; then
   echo "  (old vosk-model-en-us-0.22-lgraph is no longer used - safe to delete: rm -rf vosk-model-en-us-0.22-lgraph)"
 fi
+fi
 
 echo "== config =="
 if [ ! -f "config.json" ]; then
-  cp config.example.json config.json
+  (umask 077 && cp config.example.json config.json)
+  chmod 600 config.json
+  CONFIG_CREATED=1
   echo "  created config.json from the template - fill in discord.botToken and"
   echo "  discord.adminUserId (via the admin UI once running, or by hand)"
 else
@@ -109,9 +157,10 @@ else
 fi
 
 echo "== network access =="
-# bind the admin UI / live display to this machine's LAN IP (not just
-# 127.0.0.1) so you can reach it from another device - fine on a trusted
-# home/club LAN, don't expose this port to the open internet
+# by default the admin UI / live display only listen on 127.0.0.1. With
+# --lan, a NEW config.json binds to 0.0.0.0 so other devices on a trusted
+# home/club LAN can reach it - don't expose this port to the open internet.
+# An existing config.json's bindHost is never touched.
 LOCAL_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 if [ -z "$LOCAL_IP" ]; then
   LOCAL_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '/src/{for(i=1;i<=NF;i++) if ($i=="src") print $(i+1)}')"
@@ -122,24 +171,33 @@ fi
 if [ -z "$LOCAL_IP" ]; then
   LOCAL_IP="$(hostname -i 2>/dev/null | awk '{print $1}')"
 fi
-if [ -n "$LOCAL_IP" ]; then
-  python3 - "$LOCAL_IP" <<'PYEOF'
-import json, sys
-ip = sys.argv[1]
+if [ "$LAN" = 1 ] && [ "$CONFIG_CREATED" = 1 ]; then
+  python3 - <<'PYEOF'
+import json, os
 cfg = json.load(open("config.json"))
 cfg.setdefault("widget", {})["bindHost"] = "0.0.0.0"
-json.dump(cfg, open("config.json", "w"), indent=2)
-print(f"  widget.bindHost set to 0.0.0.0 - reachable at http://{ip}:8789/admin")
+with open("config.json.tmp", "w") as f:
+    json.dump(cfg, f, indent=2)
+os.chmod("config.json.tmp", 0o600)
+os.replace("config.json.tmp", "config.json")
+print("  --lan: widget.bindHost set to 0.0.0.0 in the new config.json")
 PYEOF
-else
-  echo "  couldn't detect a LAN IP - leave widget.bindHost as-is or set it by hand"
+elif [ "$LAN" = 1 ]; then
+  echo "  --lan: config.json already exists - leaving widget.bindHost as it is"
+fi
+BIND_HOST="$(python3 -c "import json; print(json.load(open('config.json')).get('widget', {}).get('bindHost', '127.0.0.1'))" 2>/dev/null || echo 127.0.0.1)"
+echo "  widget.bindHost = $BIND_HOST"
+if [ "$BIND_HOST" = "127.0.0.1" ] || [ "$BIND_HOST" = "localhost" ]; then
+  echo "  (only reachable from this machine - set widget.bindHost to 0.0.0.0 in config.json for LAN access)"
 fi
 
 echo "== auto-start on boot (systemd) =="
-if command -v systemctl >/dev/null; then
+if [ -n "$SKIP_DEPS" ]; then
+  echo "  (skipped - STEVE_SETUP_SKIP_DEPS is set)"
+elif command -v systemctl >/dev/null; then
   WORKDIR="$(pwd)"
   RUN_USER="${SUDO_USER:-$USER}"
-  sudo tee /etc/systemd/system/steve.service > /dev/null <<UNIT
+  $SUDO tee /etc/systemd/system/steve.service > /dev/null <<UNIT
 [Unit]
 Description=Steve - IT Club AI Assistant (Discord bot)
 After=network-online.target
@@ -156,9 +214,9 @@ User=$RUN_USER
 [Install]
 WantedBy=multi-user.target
 UNIT
-  sudo systemctl daemon-reload
-  sudo systemctl enable steve
-  sudo systemctl restart steve
+  $SUDO systemctl daemon-reload
+  $SUDO systemctl enable steve
+  $SUDO systemctl restart steve
   echo "  installed, enabled on boot, and (re)started as a systemd service: steve"
   if ! python3 -c "import json,sys; sys.exit(0 if json.load(open('config.json'))['discord']['botToken'] else 1)" 2>/dev/null; then
     echo "  no discord.botToken set yet - the admin UI still runs, set it there, then:"
@@ -171,9 +229,16 @@ else
   echo "  (no systemd found - start manually with: venv/bin/python run.py, and re-run it after reboots)"
 fi
 
-ADMIN_HOST="${LOCAL_IP:-127.0.0.1}"
+if [ "$BIND_HOST" = "127.0.0.1" ] || [ "$BIND_HOST" = "localhost" ]; then
+  ADMIN_HOST="127.0.0.1"
+else
+  ADMIN_HOST="${LOCAL_IP:-127.0.0.1}"
+fi
 echo
 echo "== done =="
 echo "admin UI + bot token / channel setup:  http://$ADMIN_HOST:8789/admin"
+echo "admin token (asked for on the admin UI's sign-in screen): generated on first start,"
+echo "  printed in the log (journalctl -u steve | grep 'admin token') and saved as"
+echo "  widget.adminToken in config.json"
 echo "manual start (if not using systemd):   venv/bin/python run.py"
 echo "control panel (desktop only, needs a display - not this headless box):  venv/bin/python gui.py"

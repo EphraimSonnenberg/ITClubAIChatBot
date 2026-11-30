@@ -41,13 +41,21 @@ curl -fsSL https://raw.githubusercontent.com/coolguy1333/ITClubAIChatBot/main/se
 
 (or, if you've already cloned the repo, just `bash setup.sh` from inside it)
 
+To reach the admin UI from other devices on the club LAN, add `--lan`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/coolguy1333/ITClubAIChatBot/main/setup.sh | bash -s -- --lan
+```
+
 That installs system + Python deps, grabs the Vosk speech model if it's not
-already there, creates `config.json` from `config.example.json`, binds the
-admin UI to this machine's LAN IP (not just `127.0.0.1`, so you can reach it
-from another device on the network), and installs + enables a `steve`
-systemd service so it starts on boot and restarts on crash. Set your bot
-token and admin user ID at `http://<this-machine's-LAN-IP>:8789/admin` (or
-edit `config.json` by hand), then:
+already there, creates `config.json` from `config.example.json` (mode 600 —
+it holds the secrets), and installs + enables a `steve` systemd service so it
+starts on boot and restarts on crash. With `--lan`, a new `config.json` gets
+`widget.bindHost` = `0.0.0.0` so the admin UI listens on this machine's LAN
+IP too; an existing `config.json`'s `bindHost` is never changed. Set your
+bot token and admin user ID at `http://<this-machine's-LAN-IP>:8789/admin`
+(or edit `config.json` by hand) — the page asks for the **admin token**
+first (see [Admin UI](#admin-ui)) — then:
 
 ```bash
 sudo systemctl start steve      # if it wasn't auto-started (no token set yet)
@@ -57,13 +65,13 @@ journalctl -u steve -f          # tail its logs
 
 **Every run of `setup.sh` pulls the latest code from GitHub first** — it's
 always safe to re-run to update or reinstall:
-- an existing git checkout → `git fetch` + `git reset --hard origin/main`, then reinstalls deps and the systemd service
+- an existing git checkout → `git fetch` + fast-forward to `origin/main`, then reinstalls deps and the systemd service. If tracked files were edited or there are local commits, it **refuses to update** and tells you what to commit, stash or undo — it never throws your changes away. If GitHub can't be reached it stops without changing anything.
 - anything else already there (an old pre-cleanup install, a non-git copy, whatever) → backs it up alongside itself, clones fresh from GitHub, and carries over your bot token + Vosk model automatically
 - nothing there yet → clones and installs from scratch
 
 So updating Steve to the latest version later is just: re-run the same
-one-liner. Only your `config.json` and the Vosk model ever survive a
-re-run — the code itself always ends up matching GitHub.
+one-liner. Your `config.json` (gitignored) and the Vosk model always survive
+a re-run.
 
 ## Manual setup (any OS, e.g. this Windows PC)
 
@@ -83,8 +91,12 @@ and a Chat tab to talk to Steve directly. If Steve is already running (e.g.
 started from a terminal), the panel attaches to it instead of starting a
 second copy.
 
-It talks to the bot over the local control API on `127.0.0.1:8789`
-(`/status`, `/control`, `/say`, `/chat`) — loopback only.
+It talks to the bot over the control API on port 8789 (`/status`,
+`/control`, `/say`, `/chat`). Everything except `/status` needs the admin
+token: on the same machine the panel reads it from `config.json` itself. For
+a Steve on another machine run `python gui.py <its-IP> --token <admin token>`
+(or set `STEVE_ADMIN_TOKEN`, or type it in when the panel asks — it's then
+remembered in `gui_token.txt`, which is gitignored).
 
 Config lives in `config.json` (hot-reloaded on most paths):
 - `discord.botToken` — your bot's token
@@ -100,14 +112,18 @@ Config lives in `config.json` (hot-reloaded on most paths):
 
 Open `http://127.0.0.1:8789/widget` in a browser (or add it as an OBS
 Browser Source if you stream meetings). Binds to 127.0.0.1 only by default
-(`bash setup.sh` on Linux switches this to your LAN IP automatically), so
-nothing (including the bot token) is exposed to the network unless you
-change `widget.bindHost`.
+(`bash setup.sh --lan` sets a new install to `0.0.0.0`), so nothing is
+exposed to the network unless you change `widget.bindHost`. The widget
+itself needs no token.
 
 ### Admin UI
 
 Open `http://127.0.0.1:8789/admin` (or `http://<box's-LAN-IP>:8789/admin` if
-`widget.bindHost` is `0.0.0.0`) for a web page to edit config.json without
+`widget.bindHost` is `0.0.0.0`) and sign in with the **admin token**. Steve
+generates a random one on first start, prints it to the log
+(`journalctl -u steve | grep "admin token"`) and saves it as
+`widget.adminToken` in `config.json`; to change it, edit that value and
+restart. Then you get a web page to edit config.json without
 touching the file directly: AI provider/model, system prompts for every
 mode (add/remove modes right there, or with `/addprompt` in Discord),
 Discord channels and officer user ID(s) — comma-separated for multiple
@@ -119,6 +135,32 @@ and live CPU/RAM/GPU/VRAM/power-draw usage — including cumulative energy
 used — of the machine or LXC container Steve is running on (GPU stats need
 `nvidia-smi` available in the container). Changes save immediately except
 the bot token, which needs a restart.
+
+### Security
+
+- Every `/admin/*` API call and the control calls (`/control`, `/say`,
+  `/chat`) need the admin token — an `X-Admin-Token` header (or
+  `Authorization: Bearer …`), or the cookie the admin sign-in screen sets.
+- Requests are only answered when the `Host` header is this machine:
+  `localhost`, `127.0.0.1`, its LAN/VPN IPs or its hostname. If you reach
+  Steve through another name (a DNS name or reverse proxy), add it to
+  `widget.allowedHosts` in `config.json`, e.g. `["steve.mhsit.lan"]`.
+- POSTs must be `Content-Type: application/json`.
+- The live-display WebSocket (port 8788) checks the browser's `Origin`
+  against the same list. Pages opened as a local file (an OBS "Local file"
+  source) send `Origin: null`, which is allowed while `widget.allowFileOrigin`
+  is `true` (the default).
+- Web access only fetches public internet addresses, re-checks every
+  redirect (at most 3) and connects to the exact IP it checked.
+- Steve's Discord replies never ping anyone (`@everyone`, roles or users).
+
+### Tests
+
+```bash
+python -m unittest discover -s tests
+```
+
+(needs the packages from `requirements.txt`; CI runs them on every PR)
 
 ## Discord commands
 
@@ -152,6 +194,7 @@ state.py         # shared state + config loader
 setup.sh         # one-line install (deps, Vosk model, config.json from template)
 config.example.json # config template with secrets blanked - safe to commit
 config.json      # your real configuration (token, prompts, ports) - gitignored, never commit this
+tests/           # unittest suite (python -m unittest discover -s tests)
 VERSION          # current release version (updated by release-please, don't edit by hand)
 CHANGELOG.md     # release notes (written by release-please)
 chat_history.jsonl  # append-only log of every exchange (created on first reply)
@@ -159,10 +202,10 @@ chat_history.jsonl  # append-only log of every exchange (created on first reply)
 
 ## Ports
 
-Both bind to `127.0.0.1` only by default — `bash setup.sh` on Linux switches
-`widget.bindHost` to `0.0.0.0` (this machine's LAN IP) automatically so the
-admin UI/live display are reachable from other devices; set it back to
-`127.0.0.1` if you don't want that.
+Both bind to `127.0.0.1` only by default — `bash setup.sh --lan` sets
+`widget.bindHost` to `0.0.0.0` in a new `config.json` so the admin UI/live
+display are reachable from other devices on the LAN; set it by hand in an
+existing `config.json`.
 
 | Port | What |
 | --- | --- |

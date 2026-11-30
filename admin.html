@@ -89,6 +89,18 @@
   th { color: #8888a0; font-weight: 600; }
 
   /* ---- modal ---- */
+  /* ---- login screen ---- */
+  #login { position: fixed; inset: 0; background: #0b0b12; display: none;
+    align-items: center; justify-content: center; z-index: 100; }
+  #login.show { display: flex; }
+  #login .box { background: #16161f; border: 1px solid #24243a; border-radius: 14px;
+    padding: 24px 26px; width: min(420px, 92vw); }
+  #login h2 { font-size: 16px; margin: 0 0 6px; }
+  #login .hint { font-size: 12px; color: #8888a0; line-height: 1.5; }
+  #login input { width: 100%; }
+  #login button { margin-top: 14px; }
+  #logout { margin-left: 10px; font-size: 12px; color: #8888a0; cursor: pointer;
+    background: none; border: 1px solid #2c2c40; border-radius: 999px; padding: 6px 12px; }
   #modal-overlay { position: fixed; inset: 0; background: rgba(6,6,10,.6);
     display: none; align-items: center; justify-content: center; z-index: 50; padding: 20px; }
   #modal-overlay.show { display: flex; }
@@ -101,6 +113,18 @@
 </style>
 </head>
 <body>
+<div id="login">
+  <form class="box" onsubmit="event.preventDefault(); doLogin();">
+    <h2>Steve admin — sign in</h2>
+    <div class="hint">Enter the admin token. It was printed to the service log on first start
+      (<code>journalctl -u steve | grep "admin token"</code>) and is saved as
+      <code>widget.adminToken</code> in <code>config.json</code>.</div>
+    <label for="login_token">Admin token</label>
+    <input type="password" id="login_token" autocomplete="current-password">
+    <button type="submit" class="btn">Sign in</button>
+    <span id="login_msg" class="msg"></span>
+  </form>
+</div>
 <div id="root">
 
   <div class="header">
@@ -110,6 +134,7 @@
       <div class="sub">IT Club AI Assistant · config lives on this machine only</div>
     </div>
     <div id="status-pill">loading status...</div>
+    <button id="logout" type="button" onclick="doLogout()">Sign out</button>
   </div>
 
   <div class="group-label">Live</div>
@@ -374,6 +399,59 @@
 <script>
 let CFG = {};
 
+// Escape text for HTML. Everything that comes from Discord (names,
+// messages, replies), profile names or config.json goes into the page via
+// textContent or esc() - never raw into innerHTML.
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c =>
+    ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[c]);
+}
+
+class AuthError extends Error {}
+
+// fetch wrapper: same-origin cookie auth, JSON bodies with the right
+// Content-Type (the server rejects anything else), and the login screen
+// on a 401
+async function api(path, body) {
+  const opts = { credentials: 'same-origin' };
+  if (body !== undefined) {
+    opts.method = 'POST';
+    opts.headers = { 'Content-Type': 'application/json' };
+    opts.body = JSON.stringify(body);
+  }
+  const r = await fetch(path, opts);
+  if (r.status === 401) { showLogin(); throw new AuthError('admin token required'); }
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+function showLogin(message) {
+  document.getElementById('login').classList.add('show');
+  document.getElementById('login_msg').textContent = message || '';
+  document.getElementById('login_msg').className = 'msg' + (message ? ' err' : '');
+  setTimeout(() => document.getElementById('login_token').focus(), 0);
+}
+
+async function doLogin() {
+  const token = val('login_token').trim();
+  if (!token) return;
+  try {
+    const r = await fetch('/admin/login', {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }),
+    });
+    if (!r.ok) { showLogin(r.status === 401 ? 'Wrong token.' : `Sign-in failed (HTTP ${r.status}).`); return; }
+  } catch (e) { showLogin('Sign-in failed — is Steve running?'); return; }
+  set('login_token', '');
+  document.getElementById('login').classList.remove('show');
+  start();
+}
+
+async function doLogout() {
+  try { await api('/admin/logout', {}); } catch (e) { /* ignore */ }
+  location.reload();
+}
+
 function val(id) { return document.getElementById(id).value; }
 function set(id, v) { document.getElementById(id).value = v ?? ''; }
 function checked(id) { return document.getElementById(id).checked; }
@@ -391,7 +469,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal()
 
 async function loadStatus() {
   try {
-    const s = await (await fetch('/status')).json();
+    const s = await api('/status');
     document.getElementById('status-pill').textContent =
       `${s.mode} · ${s.provider} (${s.model}) · voice: ${s.voice || 'idle'}`;
   } catch (e) {
@@ -400,8 +478,7 @@ async function loadStatus() {
 }
 
 async function loadConfig() {
-  const r = await fetch('/admin/config');
-  CFG = await r.json();
+  CFG = await api('/admin/config');
   const ai = CFG.ai || {}, prof = CFG.profiles || {}, d = CFG.discord || {}, v = CFG.voice || {},
         web = CFG.web || {};
 
@@ -449,18 +526,32 @@ function renderProfiles(prof) {
   // below) - "mode" itself just holds the name of the currently active one
   const names = Object.keys(prof).filter(k => k !== 'mode').sort();
   const select = document.getElementById('profiles_mode');
-  select.innerHTML = names.map(n => `<option value="${n}">${n}</option>`).join('');
+  select.replaceChildren(...names.map(n => {
+    const o = document.createElement('option');
+    o.value = n; o.textContent = n;
+    return o;
+  }));
   select.value = names.includes(prof.mode) ? prof.mode : (names[0] || '');
 
   const list = document.getElementById('profiles_list');
-  list.innerHTML = '';
+  list.replaceChildren();
   names.forEach(name => {
     const wrap = document.createElement('div');
     wrap.dataset.profile = name;
-    wrap.innerHTML =
-      `<label>${name} system prompt <span class="hint">` +
-      `(<span style="cursor:pointer;color:#ff6675;" onclick="removeProfile('${name}')">remove</span>)</span></label>` +
-      `<textarea rows="3">${(prof[name] || {}).systemPrompt || ''}</textarea>`;
+    const label = document.createElement('label');
+    label.append(`${name} system prompt `);
+    const hint = document.createElement('span');
+    hint.className = 'hint';
+    const remove = document.createElement('span');
+    remove.style.cssText = 'cursor:pointer;color:#ff6675;';
+    remove.textContent = 'remove';
+    remove.addEventListener('click', () => removeProfile(name));
+    hint.append('(', remove, ')');
+    label.append(hint);
+    const ta = document.createElement('textarea');
+    ta.rows = 3;
+    ta.value = (prof[name] || {}).systemPrompt || '';
+    wrap.append(label, ta);
     list.appendChild(wrap);
   });
 }
@@ -538,18 +629,18 @@ async function saveConfig() {
     },
   };
   try {
-    await fetch('/admin/config', { method: 'POST', body: JSON.stringify(body) });
+    await api('/admin/config', body);
     showMsg('Saved.', false);
     setTimeout(loadStatus, 300);
   } catch (e) {
-    showMsg('Save failed — is Steve running?', true);
+    showMsg(e instanceof AuthError ? 'Signed out — sign in and save again.' : 'Save failed — is Steve running?', true);
   }
 }
 
 async function saveSecrets() {
   const body = { discordBotToken: val('secret_token'), claudeApiKey: val('secret_claude') };
   try {
-    const r = await (await fetch('/admin/secrets', { method: 'POST', body: JSON.stringify(body) })).json();
+    const r = await api('/admin/secrets', body);
     document.getElementById('secretsMsg').textContent = r.note || 'Saved.';
     document.getElementById('secretsMsg').className = 'msg';
     set('secret_token', ''); set('secret_claude', '');
@@ -566,19 +657,23 @@ async function loadLog() {
   const q = (document.getElementById('logSearch')?.value || '').trim();
   try {
     const url = '/admin/log?n=300' + (q ? '&q=' + encodeURIComponent(q) : '');
-    const rows = await (await fetch(url)).json();
+    const rows = await api(url);
     const tb = document.querySelector('#logTable tbody');
-    tb.innerHTML = '';
+    tb.replaceChildren();
+    const cell = (text) => { const td = document.createElement('td'); td.textContent = text; return td; };
     if (!rows.length) {
       const tr = document.createElement('tr');
-      tr.innerHTML = `<td colspan="6" style="opacity:.6;">${q ? 'No matches.' : 'No history yet.'}</td>`;
+      const td = cell(q ? 'No matches.' : 'No history yet.');
+      td.colSpan = 6; td.style.opacity = '.6';
+      tr.appendChild(td);
       tb.appendChild(tr);
       return;
     }
     rows.slice().reverse().forEach(e => {
       const tr = document.createElement('tr');
-      tr.innerHTML = `<td>${(e.ts||'').replace('T',' ')}</td><td>${e.key||''}</td><td>${e.source||''}</td>` +
-        `<td>${e.user||''}</td><td>${(e.msg||'').slice(0,200)}</td><td>${(e.reply||'').slice(0,300)}</td>`;
+      tr.append(cell(String(e.ts || '').replace('T', ' ')), cell(e.key || ''), cell(e.source || ''),
+                cell(e.user || ''), cell(String(e.msg || '').slice(0, 200)),
+                cell(String(e.reply || '').slice(0, 300)));
       tb.appendChild(tr);
     });
   } catch (e) { /* no history yet */ }
@@ -604,7 +699,7 @@ function setMeter(barId, labelId, pct, labelText) {
 
 async function loadHardware() {
   try {
-    const h = await (await fetch('/admin/hardware')).json();
+    const h = await api('/admin/hardware');
     if (h.cpuPercent != null) {
       setMeter('hw_cpu_bar', 'hw_cpu_label', h.cpuPercent, `${h.cpuPercent.toFixed(0)}% (${h.cpuCount || '?'} cores)`);
     } else {
@@ -657,15 +752,25 @@ async function loadHardware() {
   }
 }
 
-(async () => {
+let started = false;
+async function start() {
+  try {
+    await api('/admin/session');
+  } catch (e) {
+    if (!(e instanceof AuthError)) document.getElementById('status-pill').textContent = 'Steve is not running';
+    return;   // login screen is up; doLogin() calls start() again
+  }
   await loadStatus();
-  await loadConfig();
+  try { await loadConfig(); } catch (e) { /* login screen or offline */ }
   await loadLog();
   await loadHardware();
+  if (started) return;
+  started = true;
   setInterval(loadStatus, 5000);
   setInterval(loadLog, 8000);
   setInterval(loadHardware, 3000);
-})();
+}
+start();
 </script>
 </body>
 </html>

@@ -9,22 +9,69 @@ Start it with:  python gui.py
   from Discord with /addprompt, or from the admin UI)
 - "Say" - push a line straight to the widget display/TTS
 - Chat tab - talk to Steve directly from the panel
+
+The control API needs Steve's admin token (widget.adminToken in
+config.json). On the same machine it's read from config.json
+automatically; for a remote Steve pass it once:
+
+    python gui.py 192.168.1.50 --token <admin token>
+
+or set STEVE_ADMIN_TOKEN, or just enter it when the panel asks - it's then
+remembered in gui_token.txt next to this file.
 """
 
+import argparse
 import json
+import os
 import queue
 import subprocess
 import sys
 import threading
 import tkinter as tk
+import urllib.error
 import urllib.request
 from pathlib import Path
-from tkinter import scrolledtext, ttk
+from tkinter import scrolledtext, simpledialog, ttk
 
 BASE = Path(__file__).parent
+TOKEN_FILE = BASE / "gui_token.txt"
+
 # point the panel at a remote Steve (e.g. on a VM):  python gui.py 192.168.1.50
-_host = sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1"
-API = f"http://{_host}:8789"
+_args = argparse.ArgumentParser(description="Steve control panel")
+_args.add_argument("host", nargs="?", default="127.0.0.1", help="machine Steve runs on")
+_args.add_argument("--token", default="", help="Steve's admin token (widget.adminToken)")
+ARGS = _args.parse_args()
+API = f"http://{ARGS.host}:8789"
+
+
+def _initial_token():
+    """--token, then $STEVE_ADMIN_TOKEN, then a remembered gui_token.txt,
+    then this folder's config.json (when the panel runs next to Steve)."""
+    if ARGS.token.strip():
+        return ARGS.token.strip()
+    if os.environ.get("STEVE_ADMIN_TOKEN", "").strip():
+        return os.environ["STEVE_ADMIN_TOKEN"].strip()
+    try:
+        tok = TOKEN_FILE.read_text(encoding="utf-8").strip()
+        if tok:
+            return tok
+    except OSError:
+        pass
+    try:
+        cfg = json.loads((BASE / "config.json").read_text(encoding="utf-8"))
+        return str(cfg.get("widget", {}).get("adminToken", "") or "").strip()
+    except Exception:
+        return ""
+
+
+TOKEN = _initial_token()
+
+
+def _headers():
+    h = {}
+    if TOKEN:
+        h["X-Admin-Token"] = TOKEN
+    return h
 
 BG = "#12121a"
 FG = "#f2f2f7"
@@ -32,17 +79,29 @@ ACCENT = "#7c5cff"
 DIM = "#8888a0"
 
 
+class NeedToken(Exception):
+    """Steve answered 401: the admin token is missing or wrong."""
+
+
+def _send(req, timeout):
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        if e.code == 401:
+            raise NeedToken() from e
+        raise
+
+
 def api_get(path, timeout=3):
-    with urllib.request.urlopen(API + path, timeout=timeout) as r:
-        return json.loads(r.read())
+    return _send(urllib.request.Request(API + path, headers=_headers()), timeout)
 
 
 def api_post(path, payload, timeout=200):
     req = urllib.request.Request(API + path, data=json.dumps(payload).encode(),
-                                 method="POST")
+                                 method="POST", headers=_headers())
     req.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read())
+    return _send(req, timeout)
 
 
 class SteveGUI:
@@ -50,6 +109,7 @@ class SteveGUI:
         self.root = root
         self.proc = None
         self.log_q = queue.Queue()
+        self._asking_token = False
         root.title("Steve — Control Panel")
         root.geometry("780x560")
         root.configure(bg=BG)
@@ -184,18 +244,50 @@ class SteveGUI:
         threading.Thread(target=work, daemon=True).start()
         self.root.after(3000, self.poll_status)
 
+    # ---- admin token ----
+    def need_token(self):
+        """Called from worker threads on a 401: ask for the token once, on
+        the Tk thread."""
+        self.root.after(0, self._ask_token)
+
+    def _ask_token(self):
+        global TOKEN
+        if self._asking_token:
+            return
+        self._asking_token = True
+        try:
+            tok = simpledialog.askstring(
+                "Steve admin token",
+                "Steve needs its admin token (widget.adminToken in its config.json,\n"
+                "also printed in its log on first start):", show="*", parent=self.root)
+        finally:
+            self._asking_token = False
+        if tok and tok.strip():
+            TOKEN = tok.strip()
+            try:
+                TOKEN_FILE.write_text(TOKEN, encoding="utf-8")
+                os.chmod(TOKEN_FILE, 0o600)
+            except OSError as e:
+                self.log_line(f"[gui] couldn't remember the token ({e})\n")
+            self.log_line("[gui] admin token set\n")
+            self.poll_modes(reschedule=False)
+
     # ---- mode buttons (dynamic - reflect whatever's in config.json) ----
-    def poll_modes(self):
+    def poll_modes(self, reschedule=True):
         def work():
             try:
                 cfg = api_get("/admin/config", timeout=3)
                 names = sorted(k for k in (cfg.get("profiles") or {}) if k != "mode")
+            except NeedToken:
+                names = None
+                self.need_token()
             except Exception:
                 names = None   # leave whatever's currently shown alone on failure
             if names is not None and names != self.mode_names:
                 self.root.after(0, lambda: self.rebuild_mode_buttons(names))
         threading.Thread(target=work, daemon=True).start()
-        self.root.after(10000, self.poll_modes)
+        if reschedule:
+            self.root.after(10000, self.poll_modes)
 
     def rebuild_mode_buttons(self, names):
         for w in self.mode_row.winfo_children():
@@ -211,6 +303,9 @@ class SteveGUI:
             try:
                 api_post("/control", {"mode": mode}, timeout=5)
                 self.log_line(f"[gui] personality mode -> {mode}\n")
+            except NeedToken:
+                self.log_line("[gui] admin token missing or wrong\n")
+                self.need_token()
             except Exception as e:
                 self.log_line(f"[gui] failed ({e}) — is Steve running?\n")
         threading.Thread(target=work, daemon=True).start()
@@ -224,6 +319,9 @@ class SteveGUI:
             try:
                 api_post("/say", {"text": text}, timeout=5)
                 self.log_line(f"[gui] on stream: {text}\n")
+            except NeedToken:
+                self.log_line("[gui] admin token missing or wrong\n")
+                self.need_token()
             except Exception as e:
                 self.log_line(f"[gui] say failed ({e}) — is Steve running?\n")
         threading.Thread(target=work, daemon=True).start()
@@ -242,6 +340,10 @@ class SteveGUI:
                 else:
                     self.root.after(0, lambda: self.chat_append(
                         "", "dim", "(no reply — AI backend unreachable?)\n\n"))
+            except NeedToken:
+                self.root.after(0, lambda: self.chat_append(
+                    "", "dim", "(admin token missing or wrong)\n\n"))
+                self.need_token()
             except Exception as e:
                 self.root.after(0, lambda: self.chat_append(
                     "", "dim", f"(chat failed: {e} — is Steve running?)\n\n"))

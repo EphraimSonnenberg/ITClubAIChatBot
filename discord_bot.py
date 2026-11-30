@@ -18,7 +18,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from state import load_config, save_config
+from state import load_config, update_config
 from voice import VoiceManager
 
 NAME_RE = re.compile(r"^\s*steve\b", re.IGNORECASE)   # must START with "steve", not just mention it
@@ -78,7 +78,11 @@ def create_bot(state, brain, broadcaster):
     intents = discord.Intents.default()
     intents.message_content = True
     intents.voice_states = True
-    bot = commands.Bot(command_prefix="!", intents=intents)
+    # never let a reply ping anyone: AI replies can echo user text, so an
+    # "@everyone", role or user mention in a reply would otherwise notify
+    # the whole server
+    bot = commands.Bot(command_prefix="!", intents=intents,
+                       allowed_mentions=discord.AllowedMentions.none())
     voice_mgr = VoiceManager(state, brain, broadcaster)
     bot.voice_mgr = voice_mgr
 
@@ -88,10 +92,11 @@ def create_bot(state, brain, broadcaster):
         # adminUserId can be one ID or a comma/space-separated list of IDs -
         # every officer in the list gets officer-only commands (/say,
         # /mode, /addprompt, /reset) and the "(an officer)" attribution.
-        raw = load_config().get("discord", {}).get("adminUserId", "")
+        raw = str(load_config().get("discord", {}).get("adminUserId", "") or "")
         ids = {tok.strip() for tok in re.split(r"[,\s]+", raw) if tok.strip()}
         return str(user_id) in ids
 
+    bot.is_admin = is_admin
     def channel_allowed(dcfg, channel_id):
         # home lockdown: when enabled, Steve only talks in his home text channel
         if dcfg.get("onlyHomeChannels") and dcfg.get("homeTextChannelId"):
@@ -421,11 +426,14 @@ def create_bot(state, brain, broadcaster):
             await interaction.response.send_message(
                 'Pick a name other than "mode".', ephemeral=True)
             return
-        cfg = load_config()
-        profiles = cfg.setdefault("profiles", {})
-        existed = name in profiles
-        profiles.setdefault(name, {})["systemPrompt"] = prompt.strip()
-        save_config(cfg)
+        existed = False
+
+        def add(cfg):
+            nonlocal existed
+            profiles = cfg.setdefault("profiles", {})
+            existed = name in profiles
+            profiles.setdefault(name, {})["systemPrompt"] = prompt.strip()
+        update_config(add)
         verb = "Updated" if existed else "Created"
         await interaction.response.send_message(
             f"{verb} mode **{name}** — switch to it with `/mode {name}`.", ephemeral=True)

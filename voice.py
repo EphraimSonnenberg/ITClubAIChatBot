@@ -24,7 +24,7 @@ import numpy as np
 import discord
 import discord.opus as _opus
 
-from state import BASE, CONFIG_PATH, load_config
+from state import BASE, load_config, update_config
 
 # Swallow corrupted Opus packets instead of crashing the receive thread
 _orig_decode = _opus.Decoder.decode
@@ -363,14 +363,12 @@ class VoiceManager:
     def add_hallucination(self, phrase):
         phrase = phrase.lower().strip(".,!? ")
         self.hallucinations.add(phrase)
-        try:
-            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                cfg = json.load(f)
+        def add(cfg):
             existing = cfg.setdefault("discord", {}).setdefault("customHallucinations", [])
             if phrase not in existing:
                 existing.append(phrase)
-            with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, indent=2)
+        try:
+            update_config(add)
         except Exception as e:
             print(f"[voice] failed to save hallucination: {e}")
 
