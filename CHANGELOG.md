@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.3.1](https://github.com/coolguy1333/ITClubAIChatBot/compare/v1.3.0...v1.3.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* refuse pasted text that isn't a real API key or bot token ([ae4c784](https://github.com/coolguy1333/ITClubAIChatBot/commit/ae4c784af035696735fd4c258d4824c1c77ea866))
+* refuse pasted text that isn't a real API key or bot token ([4c18e74](https://github.com/coolguy1333/ITClubAIChatBot/commit/4c18e749f9a7a0b829802da5f34ca45c21fdffaa))
+
 ## [1.3.0](https://github.com/coolguy1333/ITClubAIChatBot/compare/v1.2.0...v1.3.0) (2026-11-30)
 
 
