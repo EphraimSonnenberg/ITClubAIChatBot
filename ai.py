@@ -97,6 +97,16 @@ def add_spend(usd):
             print(f"[ai] couldn't save claude_usage.json: {e}")
         return data["usd"]
 MAX_TOOL_ROUNDS = 5          # web tool round-trips per reply (web.maxToolRounds)
+# small local models sometimes promise to look something up instead of
+# calling the tool - spot that and tell them to actually call it
+PROMISE_RE = re.compile(
+    r"\b(let me|i'?ll|i will|i'?m going to|give me a (sec|second|moment)"
+    r"|(would|do) you (like|want) me to|shall i|should i)\b[^.!?\n]{0,40}"
+    r"\b(check|search|look|find|google|browse|research|verify)"
+    r"|\b(don'?t|do not) have (direct |live |real-time |current )*access to "
+    r"(the internet|real-time|live|current|up-to-date)", re.I)
+NUDGE = ("You said you'd look it up but didn't call a tool. Call web_search (or fetch_url) "
+         "now, or answer directly if you already know.")
 TOOL_NOTE = (
     "\n\nYou can use the web_search and fetch_url tools yourself. Use them whenever an "
     "answer depends on current or specific facts you're not sure of (prices, releases, "
@@ -453,11 +463,19 @@ class Brain:
             "name": t["name"], "description": t["description"], "parameters": t["input_schema"]}}
             for t in TOOL_SPECS]
         max_rounds = int(load_config().get("web", {}).get("maxToolRounds", MAX_TOOL_ROUNDS))
+        nudged = False
         for _ in range(max_rounds + 1):
             msg = self._ollama_chat(url, dict(body, messages=msgs), timeout)["message"]
             calls = msg.get("tool_calls") or []
             if not calls:
-                return msg.get("content", "")
+                content = msg.get("content", "")
+                if not nudged and PROMISE_RE.search(content or ""):
+                    nudged = True
+                    print("[ai] local model promised to check without calling a tool - nudging it")
+                    msgs.append({"role": "assistant", "content": content})
+                    msgs.append({"role": "user", "content": NUDGE})
+                    continue
+                return content
             msgs.append(msg)
             for call in calls:
                 fn = call.get("function", {})
