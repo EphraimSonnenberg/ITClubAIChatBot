@@ -124,7 +124,10 @@ Startup is healthy when the log shows:
 
 ## 6. Admin UI
 
-Open `http://127.0.0.1:8789/admin` in a browser. Edit AI settings, prompts,
+Open `http://127.0.0.1:8789/admin` in a browser and sign in with the admin
+token — Steve prints it to the log on first start (`[admin] generated a new
+admin token: …`, or `journalctl -u steve | grep "admin token"`) and saves it
+as `widget.adminToken` in `config.json`. Edit AI settings, prompts,
 channels, wake-word behavior, and voice tuning; set/rotate the bot token or
 Claude key (write-only, never echoed back); and see the last 50
 conversations. Most changes are live immediately — a new bot token needs a
@@ -152,18 +155,20 @@ The zip is fully self-contained — code + Vosk model + installer.
 ```bash
 wget http://<your-pc-ip>:8080/steve.zip
 sudo apt install -y unzip && unzip steve.zip -d steve && cd steve
-bash install.sh
+bash install.sh --lan
 venv/bin/python run.py
 ```
 
-The installer sets `widget.bindHost` to `0.0.0.0` and points the Vosk model
-at the bundled copy. Two things to check in the VM's `config.json`:
+The installer creates `config.json` from `config.example.json` if it's
+missing (mode 600) and points the Vosk model at the bundled copy; with
+`--lan` that new config also gets `widget.bindHost` = `0.0.0.0`. An existing
+`config.json` is left alone. Two things to check in the VM's `config.json`:
 - `ai.ollamaUrl` → point it at whichever machine runs Ollama (e.g.
   `http://192.168.1.10:11434`). On that machine, Ollama must listen on the
   LAN: set `OLLAMA_HOST=0.0.0.0` and restart Ollama.
 - The admin UI and live display become `http://<VM-IP>:8789/admin` and
   `.../widget`; the control panel on your PC connects with
-  `python gui.py <VM-IP>`.
+  `python gui.py <VM-IP> --token <admin token>`.
 
 TTS on Linux uses espeak-ng (robotic but works). The install script prints a
 ready-made systemd unit so Steve starts on VM boot. The bot binds to the
@@ -182,7 +187,9 @@ LAN on a VM — fine at home, don't port-forward it to the internet.
 | Live display shows no dot | Steve isn't running, or the browser loaded the page before him — refresh |
 | Ports 8788/8789 busy | another Steve instance is running — close it (or the GUI is attached to it, which is fine) |
 | TTS silent/errors once in a while in voice | pyttsx3's espeak driver occasionally fails a render; Steve retries once automatically with a fresh engine before giving up on that reply |
-| Admin UI unreachable from another device | `widget.bindHost` needs to be `0.0.0.0` (setup.sh sets this automatically); also check any firewall between your device and the box |
+| Admin UI unreachable from another device | `widget.bindHost` needs to be `0.0.0.0` (`setup.sh --lan` sets this on a new install); also check any firewall between your device and the box |
+| `host not allowed` (HTTP 403) | you opened Steve through a name it doesn't know — add that name to `widget.allowedHosts` in `config.json` |
+| Admin UI keeps asking for a token | use `widget.adminToken` from `config.json` (also printed to the log on first start) |
 
 Other behavior worth knowing: Steve auto-leaves a voice channel once every
 human has left it (no point listening to silence); wake-word matching in
