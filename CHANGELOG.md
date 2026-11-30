@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.3.0](https://github.com/coolguy1333/ITClubAIChatBot/compare/v1.2.0...v1.3.0) (2026-11-30)
+
+
+### Features
+
+* configure each server's channels and personality in the admin UI ([7b07cb1](https://github.com/coolguy1333/ITClubAIChatBot/commit/7b07cb1ec2665684b19959a5f7fa431a78abd9ab))
+* per-server channel settings in the admin UI ([0ec1ae6](https://github.com/coolguy1333/ITClubAIChatBot/commit/0ec1ae6079675195d027327cfd5c527c9fbda241))
+
+
+### Bug Fixes
+
+* drop "anything else?" offers from the end of replies ([0a69e44](https://github.com/coolguy1333/ITClubAIChatBot/commit/0a69e447aaa81361e328d1ea38e6454d8c88d9e3))
+
 ## [1.2.0](https://github.com/coolguy1333/ITClubAIChatBot/compare/v1.1.2...v1.2.0) (2026-11-30)
 
 
