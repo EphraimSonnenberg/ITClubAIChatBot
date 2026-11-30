@@ -448,3 +448,33 @@ class SpendGuard(unittest.TestCase):
         self.assertAlmostEqual(ai.request_cost("claude-new-model",                     # unknown = priciest
                                NS(input_tokens=1_000_000, output_tokens=0)), 10.00)
         self.assertEqual(ai.request_cost("claude-haiku-5-5", None), 0.0)
+
+
+class OllamaNudge(OllamaTools):
+    def test_promise_without_tool_call_gets_nudged(self):
+        replies = [
+            {"message": {"role": "assistant", "content": "I can help with that, let me check."}},
+            {"message": {"role": "assistant", "content": "", "tool_calls": [
+                {"function": {"name": "web_search", "arguments": {"query": "newest GPU"}}}]}},
+            {"message": {"role": "assistant", "content": "It's X."}},
+        ]
+        reply, chat, rt, out = self.run_reply(replies)
+        self.assertEqual(reply, "It's X.")
+        rt.assert_called_once()
+        self.assertIn("nudging", out)
+        sent = [m.get("content") for m in chat.call_args_list[-1].args[1]["messages"]]
+        self.assertIn(ai.NUDGE, sent)
+        self.assertEqual(sent.count(ai.NUDGE), 1)
+
+    def test_nudges_only_once(self):
+        replies = [{"message": {"role": "assistant", "content": "Let me search for that."}}] * 2
+        reply, chat, rt, _ = self.run_reply(replies)
+        self.assertEqual(reply, "Let me search for that.")
+        self.assertEqual(chat.call_count, 2)
+
+    def test_normal_answer_not_nudged(self):
+        for text in ("Paris is the capital of France.", "Let me explain: lists are mutable.",
+                     "Check your cable first."):
+            reply, chat, _, _ = self.run_reply([{"message": {"role": "assistant", "content": text}}])
+            self.assertEqual(reply, text)
+            self.assertEqual(chat.call_count, 1, text)
