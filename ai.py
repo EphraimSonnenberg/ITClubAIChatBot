@@ -20,16 +20,24 @@ Spend guard (so Claude never costs real money once free credit is gone):
 
 import asyncio
 import json
+import os
 import re
+import tempfile
 import threading
 import urllib.error
 import urllib.request
-from collections import deque
 from datetime import datetime
 
-from state import BASE, load_config
+from state import BASE, key_parts, load_config, parse_ids
 
 DEFAULT_CLAUDE_MODEL = "claude-haiku-4-5-20251001"
+MEMORY_PATH = BASE / "memory.json"
+SUMMARY_PROMPT = (
+    "You keep the long-term memory of Steve, a Discord bot, for ONE conversation. Merge the "
+    "earlier memory notes and the new messages into updated notes of at most {words} words. "
+    "Keep: who's who (names), what people said about themselves, preferences, running jokes, "
+    "ongoing projects and questions, and what was decided or answered. Drop greetings and "
+    "filler. Write plain, dense notes with no preamble.")
 USAGE_PATH = BASE / "claude_usage.json"
 _usage_lock = threading.Lock()
 # USD per million tokens (input, output) for prompts up to 100K tokens; used
@@ -141,36 +149,182 @@ def log_chat(key, source, user, msg, reply):
 
 
 class Brain:
-    """Holds one rolling message history per conversation key
-    (e.g. "dm:1234", "guild:5678", "voice:9012")."""
+    """One memory per conversation key - "guild:<server>:<channel>",
+    "voice:<server>", "dm:<user>", "gui" - so nothing said in one server (or
+    channel, or DM) ever reaches another.
+
+    Each memory is the last ai.historyLength messages word for word plus a
+    running summary of everything before them: when the history grows past
+    the limit, the older half is folded into the summary (ai.summarizeHistory,
+    default on; the summary stays under ai.summaryWords words). So memory
+    keeps building forever while every prompt stays the same small size.
+    Memories are saved in memory.json (ai.persistMemory, default on) and
+    survive restarts."""
 
     def __init__(self, state):
         self.state = state
-        self.histories = {}
+        self.histories = {}               # key -> [{"role", "content"}, ...]
+        self.summaries = {}               # key -> running summary text
+        self._mem_lock = threading.RLock()
+        self._compacting = set()
+        self.compact_in_background = True  # tests run it inline
         self._pulled_models = set()   # ollama model names confirmed present this run
         self._claude_paused_until = 0.0
         self._claude_pause_reason = ""
+        self._load_memory()
 
-    def _history(self, key, maxlen):
-        h = self.histories.get(key)
-        if h is None or h.maxlen != maxlen:
-            h = deque(h or [], maxlen=maxlen)
-            self.histories[key] = h
-        return h
+    # ---------------- memory ----------------
+
+    @staticmethod
+    def _persist():
+        try:
+            return bool(load_config().get("ai", {}).get("persistMemory", True))
+        except Exception:
+            return True
+
+    def _load_memory(self):
+        if not self._persist():
+            return
+        try:
+            data = json.loads(MEMORY_PATH.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        except Exception as e:
+            print(f"[ai] couldn't read memory.json ({e}) - starting with empty memory")
+            return
+        for key, conv in (data.get("conversations") or {}).items():
+            msgs = [m for m in conv.get("messages", [])
+                    if isinstance(m, dict) and m.get("role") in ("user", "assistant")
+                    and isinstance(m.get("content"), str)]
+            if msgs:
+                self.histories[key] = msgs
+            if conv.get("summary"):
+                self.summaries[key] = str(conv["summary"])
+        print(f"[ai] loaded memory for {len(set(self.histories) | set(self.summaries))} conversation(s)")
+
+    def _save_memory(self):
+        if not self._persist():
+            return
+        with self._mem_lock:
+            keys = set(self.histories) | set(self.summaries)
+            data = {"version": 1, "conversations": {
+                k: {"summary": self.summaries.get(k, ""), "messages": self.histories.get(k, [])}
+                for k in sorted(keys)}}
+            try:
+                fd, tmp = tempfile.mkstemp(prefix=".memory.", suffix=".tmp", dir=str(MEMORY_PATH.parent))
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(data, f, ensure_ascii=False)
+                os.replace(tmp, MEMORY_PATH)       # mkstemp file is mode 600
+            except OSError as e:
+                print(f"[ai] couldn't save memory.json: {e}")
 
     def reset(self, scope=None):
-        """Clear conversation memory. scope=None wipes everything; otherwise
-        clears keys matching the scope prefix (e.g. "dm" -> all "dm:*" chats,
-        "voice" -> all voice-call contexts). Returns how many were cleared."""
-        if scope is None:
-            n = len(self.histories)
-            self.histories.clear()
-            return n
-        keys = [k for k in self.histories
-                if k == scope or k.startswith(scope + ":")]
-        for k in keys:
-            del self.histories[k]
+        """Clear conversation memory (recent messages and summary).
+        scope=None wipes everything; otherwise clears keys matching the scope
+        prefix (e.g. "dm" -> all DMs, "guild:<server>" -> that server's
+        channels, "voice:<server>" -> its voice call). Returns how many
+        conversations were cleared."""
+        with self._mem_lock:
+            keys = set(self.histories) | set(self.summaries)
+            if scope is not None:
+                keys = {k for k in keys if k == scope or k.startswith(scope + ":")}
+            for k in keys:
+                self.histories.pop(k, None)
+                self.summaries.pop(k, None)
+            self._save_memory()
         return len(keys)
+
+    def _remember(self, key, prompt, reply, ai_cfg):
+        with self._mem_lock:
+            h = self.histories.setdefault(key, [])
+            h.append({"role": "user", "content": prompt})
+            h.append({"role": "assistant", "content": reply})
+            limit = max(4, int(ai_cfg.get("historyLength", 20)))
+            if not ai_cfg.get("summarizeHistory", True):
+                del h[:max(0, len(h) - limit)]
+                self._save_memory()
+                return
+            self._save_memory()
+            if len(h) <= limit or key in self._compacting:
+                return
+            keep = (limit // 2) // 2 * 2 or 2          # an even number: whole exchanges
+            dropped = h[:len(h) - keep]
+            self._compacting.add(key)
+        if self.compact_in_background:
+            threading.Thread(target=self._compact, args=(key, dropped, ai_cfg), daemon=True).start()
+        else:
+            self._compact(key, dropped, ai_cfg)
+
+    def _compact(self, key, dropped, ai_cfg):
+        """Fold `dropped` (the oldest messages) into the key's summary, then
+        remove them from the history."""
+        limit = max(4, int(ai_cfg.get("historyLength", 20)))
+        try:
+            new = self._summarize(self.summaries.get(key, ""), dropped, ai_cfg)
+            with self._mem_lock:
+                h = self.histories.get(key, [])
+                still_there = h[:len(dropped)] == dropped    # not reset meanwhile
+                if new and still_there:
+                    self.summaries[key] = new
+                    del h[:len(dropped)]
+                    print(f"[ai] summarized {len(dropped)} older messages of {key}")
+                elif len(h) > 3 * limit:
+                    del h[:len(h) - limit]                  # summarizing keeps failing: cap it
+                self._save_memory()
+        except Exception as e:
+            print(f"[ai] summary of {key} failed: {e}")
+        finally:
+            with self._mem_lock:
+                self._compacting.discard(key)
+
+    def _summarize(self, old_summary, messages, ai_cfg):
+        """New summary text, or None. Uses Claude (cheap, low effort) when it's
+        usable, otherwise the local model - never anything that would cost
+        money past the spend guard."""
+        words = int(ai_cfg.get("summaryWords", 250))
+        system = SUMMARY_PROMPT.format(words=words)
+        convo = "\n".join(f"{m['role']}: {m['content'][:1500]}" for m in messages)
+        user = (f"Earlier memory notes:\n{old_summary or '(none yet)'}\n\n"
+                f"New messages:\n{convo}\n\nWrite the updated memory notes.")
+        text = None
+        if ai_cfg.get("provider") == "claude" and not self._claude_skip_reason(ai_cfg) \
+                and ai_cfg.get("claudeApiKey", "").strip():
+            try:
+                client = self._claude_client(ai_cfg["claudeApiKey"].strip(),
+                                             int(ai_cfg.get("ollamaTimeout", 120)))
+                params = {"model": ai_cfg.get("claudeModel") or DEFAULT_CLAUDE_MODEL,
+                          "max_tokens": 2000, "system": system,
+                          "messages": [{"role": "user", "content": user}]}
+                if str(ai_cfg.get("claudeEffort", "") or "").strip():
+                    params["output_config"] = {"effort": "low"}
+                r = client.messages.create(**params)
+                add_spend(request_cost(params["model"], getattr(r, "usage", None)))
+                if r.stop_reason != "refusal":
+                    text = "".join(b.text for b in r.content if b.type == "text").strip()
+            except Exception as e:
+                self._note_claude_error(ai_cfg, e)
+        if not text:
+            try:
+                text = self._ollama(ai_cfg, system, [{"role": "user", "content": user}]).strip()
+            except Exception as e:
+                print(f"[ai] local summary failed: {e}")
+                return None
+        return text[:int(ai_cfg.get("summaryMaxChars", 2500))] or None
+
+    def system_prompt_for(self, key, cfg):
+        """Personality for this conversation: a server's own prompt
+        (discord.guildPrompts, keyed by server ID) wins; then the
+        always-respond channels' prompt; then the active mode's prompt."""
+        dcfg = cfg.get("discord", {})
+        gid, cid = key_parts(key)
+        guild_prompt = str((dcfg.get("guildPrompts") or {}).get(str(gid), "") or "").strip() if gid else ""
+        if guild_prompt:
+            return guild_prompt
+        if cid and cid in parse_ids(dcfg.get("alwaysRespondChannelId")):
+            fun_prompt = (dcfg.get("alwaysRespondSystemPrompt") or "").strip()
+            if fun_prompt:
+                return fun_prompt
+        return self.state.system_prompt(cfg)
 
     async def ask(self, key, prompt, source="", user=""):
         """Query the AI. Returns the reply text, or None on failure. Every
@@ -184,19 +338,13 @@ class Brain:
     def _ask_sync(self, key, prompt):
         cfg = load_config()
         ai_cfg = cfg.get("ai", {})
-        system_prompt = self.state.system_prompt(cfg)
-
-        # the always-respond channel gets its own (funnier) personality,
-        # regardless of the casual/meeting mode toggle - everywhere else
-        # stays on the serious, web-search-leaning default prompt
-        dcfg = cfg.get("discord", {})
-        always_id = str(dcfg.get("alwaysRespondChannelId", "") or "").strip()
-        if always_id and key == f"guild:{always_id}":
-            fun_prompt = (dcfg.get("alwaysRespondSystemPrompt") or "").strip()
-            if fun_prompt:
-                system_prompt = fun_prompt
-
-        history = self._history(key, int(ai_cfg.get("historyLength", 20)))
+        system_prompt = self.system_prompt_for(key, cfg)
+        with self._mem_lock:
+            history = list(self.histories.get(key, []))
+            summary = self.summaries.get(key, "")
+        if summary:
+            system_prompt += ("\n\nWhat you remember from earlier in this conversation "
+                              f"(your own notes):\n{summary}")
         system_prompt = f"{system_prompt}\n\nToday's date is {datetime.now():%A, %B %d, %Y}."
 
         from web import tools_enabled
@@ -228,8 +376,7 @@ class Brain:
             return None
         # strip "[... says]:" prefixes the model sometimes echoes back
         reply = re.sub(r"^\[.*?\]:\s*", "", reply.strip()).strip()
-        history.append({"role": "user", "content": prompt})
-        history.append({"role": "assistant", "content": reply})
+        self._remember(key, prompt, reply, ai_cfg)
         return reply
 
     # ---------------- Claude ----------------

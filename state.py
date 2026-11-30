@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import tempfile
 import threading
 from pathlib import Path
@@ -52,6 +53,32 @@ def update_config(fn):
         fn(cfg)
         save_config(cfg)
         return cfg
+
+
+def parse_ids(value):
+    """A Discord ID setting -> list of ID strings. Accepts one ID, a
+    comma/space-separated string of IDs (one per server Steve is in), a
+    number, or a list."""
+    if value is None:
+        return []
+    items = value if isinstance(value, (list, tuple)) else re.split(r"[,\s]+", str(value))
+    out = []
+    for item in items:
+        item = str(item).strip()
+        if item and item not in out:
+            out.append(item)
+    return out
+
+
+def key_parts(key):
+    """Conversation key -> (guild_id, channel_id). Keys look like
+    "guild:<guild>:<channel>", "voice:<guild>", "dm:<user>" or "gui"."""
+    parts = str(key).split(":")
+    if parts[0] == "guild" and len(parts) >= 3:
+        return parts[1], parts[2]
+    if parts[0] == "voice" and len(parts) >= 2:
+        return parts[1], None
+    return None, None
 
 
 class State:

@@ -13,6 +13,28 @@ import ai
 import web
 
 
+_MODULE_TMP = None
+_MODULE_PATCHES = []
+
+
+def setUpModule():
+    """Keep claude_usage.json and memory.json out of the repo for every test here."""
+    global _MODULE_TMP
+    import tempfile
+    from pathlib import Path
+    _MODULE_TMP = tempfile.TemporaryDirectory()
+    for name, fname in (("USAGE_PATH", "claude_usage.json"), ("MEMORY_PATH", "memory.json")):
+        p = mock.patch.object(ai, name, Path(_MODULE_TMP.name) / fname)
+        p.start()
+        _MODULE_PATCHES.append(p)
+
+
+def tearDownModule():
+    for p in _MODULE_PATCHES:
+        p.stop()
+    _MODULE_TMP.cleanup()
+
+
 def text(t):
     return NS(type="text", text=t)
 
@@ -62,9 +84,10 @@ class _UsageInTemp(unittest.TestCase):
         from pathlib import Path
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        p = mock.patch.object(ai, "USAGE_PATH", Path(self._tmp.name) / "claude_usage.json")
-        p.start()
-        self.addCleanup(p.stop)
+        for name, fname in (("USAGE_PATH", "claude_usage.json"), ("MEMORY_PATH", "memory.json")):
+            p = mock.patch.object(ai, name, Path(self._tmp.name) / fname)
+            p.start()
+            self.addCleanup(p.stop)
 
 
 class ClaudeToolLoop(_UsageInTemp):
@@ -187,7 +210,7 @@ class ClaudeToolLoop(_UsageInTemp):
         self.assertEqual(reply, "answer")
 
 
-class _OllamaBase(unittest.TestCase):
+class _OllamaBase(_UsageInTemp):
     QUESTION = "steve how do I reset my router?"
 
     def run_reply(self, chat_side_effect, tweak=None, question=None):
@@ -329,9 +352,10 @@ class SpendGuard(unittest.TestCase):
         from pathlib import Path
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        p = mock.patch.object(ai, "USAGE_PATH", Path(self.tmp.name) / "claude_usage.json")
-        p.start()
-        self.addCleanup(p.stop)
+        for name, fname in (("USAGE_PATH", "claude_usage.json"), ("MEMORY_PATH", "memory.json")):
+            p = mock.patch.object(ai, name, Path(self.tmp.name) / fname)
+            p.start()
+            self.addCleanup(p.stop)
         self.brain = ai.Brain(_State())
 
     def ask(self, fake, tweak=None):

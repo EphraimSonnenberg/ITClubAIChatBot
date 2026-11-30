@@ -18,7 +18,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from state import load_config, update_config
+from state import load_config, parse_ids, update_config  # noqa: F401  (parse_ids re-exported)
 from voice import VoiceManager
 
 NAME_RE = re.compile(r"^\s*steve\b", re.IGNORECASE)   # must START with "steve", not just mention it
@@ -31,21 +31,6 @@ LANG_EXT = {
     "sql": "sql", "go": "go", "rust": "rs", "rs": "rs", "php": "php", "yaml": "yaml", "yml": "yaml",
     "powershell": "ps1", "ps1": "ps1",
 }
-
-
-def parse_ids(value):
-    """A Discord ID setting -> list of ID strings. Accepts one ID, a
-    comma/space-separated string of IDs (one per server Steve is in), a
-    number, or a list."""
-    if value is None:
-        return []
-    items = value if isinstance(value, (list, tuple)) else re.split(r"[,\s]+", str(value))
-    out = []
-    for item in items:
-        item = str(item).strip()
-        if item and item not in out:
-            out.append(item)
-    return out
 
 
 def home_for_guild(ids, guild):
@@ -246,8 +231,7 @@ def create_bot(state, brain, broadcaster):
 
         mentioned = bot.user in message.mentions
         named = dcfg.get("respondToName", True) and NAME_RE.match(text)
-        always_id = str(dcfg.get("alwaysRespondChannelId", "") or "").strip()
-        always = bool(always_id) and str(cid) == always_id
+        always = str(cid) in parse_ids(dcfg.get("alwaysRespondChannelId"))
         cooldown = int(dcfg.get("replyCooldownSeconds", 8))
 
         if (mentioned or named or always or in_reply_thread) and channel_allowed(dcfg, check_cid, message.guild):
@@ -268,7 +252,7 @@ def create_bot(state, brain, broadcaster):
             key_cid = thread.id if thread else cid
 
             async with message.channel.typing():
-                reply = await brain.ask(f"guild:{key_cid}", prompt,
+                reply = await brain.ask(f"guild:{message.guild.id}:{key_cid}", prompt,
                                         "discord_chat", message.author.display_name)
             if reply:
                 if thread:
@@ -308,7 +292,9 @@ def create_bot(state, brain, broadcaster):
 
         key_cid = thread.id if thread else cid
         prompt = f'[{interaction.user.display_name} asks via /ask]: {question}'
-        reply = await brain.ask(f"guild:{key_cid}", prompt,
+        conv = (f"guild:{interaction.guild_id}:{key_cid}" if interaction.guild_id
+                else f"dm:{interaction.user.id}")
+        reply = await brain.ask(conv, prompt,
                                 "discord_ask", interaction.user.display_name)
         if not reply:
             if thread:
@@ -345,9 +331,9 @@ def create_bot(state, brain, broadcaster):
     async def help_cmd(interaction: discord.Interaction):
         cfg = load_config()
         dcfg = cfg.get("discord", {})
-        always_id = dcfg.get("alwaysRespondChannelId", "")
-        always_note = (f"\nIn <#{always_id}> I answer every message, no need to say my name.\n"
-                       if always_id else "\n")
+        always_here = home_for_guild(parse_ids(dcfg.get("alwaysRespondChannelId")), interaction.guild)
+        always_note = (f"\nIn <#{always_here[0]}> I answer every message, no need to say my name.\n"
+                       if always_here else "\n")
         web_note = ('\nPaste a link and I\'ll read it, or say "look up X" / "search for X" and '
                     "I'll check the web.\n" if cfg.get("web", {}).get("enabled", True) else "\n")
         await interaction.response.send_message(
@@ -503,7 +489,7 @@ def create_bot(state, brain, broadcaster):
     @bot.tree.command(name="reset", description="(officer) Clear Steve's conversation memory")
     @app_commands.describe(scope="Which memory to clear (default: everything)")
     @app_commands.choices(scope=[
-        app_commands.Choice(name="everything", value="all"),
+        app_commands.Choice(name="everything (this server)", value="all"),
         app_commands.Choice(name="DMs", value="dm"),
         app_commands.Choice(name="Discord channels", value="guild"),
         app_commands.Choice(name="voice calls", value="voice"),
@@ -515,8 +501,18 @@ def create_bot(state, brain, broadcaster):
             await interaction.response.send_message("Officers only.", ephemeral=True)
             return
         value = scope.value if scope else "all"
-        n = brain.reset(None if value == "all" else value)
+        gid = interaction.guild_id
+        if gid:
+            # in a server, only that server's memory is touched - never the
+            # other server's (DMs and the control panel aren't per-server)
+            scopes = {"all": [f"guild:{gid}", f"voice:{gid}"], "guild": [f"guild:{gid}"],
+                      "voice": [f"voice:{gid}"], "dm": ["dm"], "gui": ["gui"]}[value]
+            n = sum(brain.reset(sc) for sc in scopes)
+        else:
+            n = brain.reset(None if value == "all" else value)
         label = scope.name if scope else "everything"
+        if gid and value in ("all", "guild", "voice"):
+            label += " in this server"
         await interaction.response.send_message(
             f"Cleared **{label}** — {n} conversation(s) wiped.", ephemeral=True)
 
