@@ -187,8 +187,10 @@ class ClaudeToolLoop(_UsageInTemp):
         self.assertEqual(reply, "answer")
 
 
-class OllamaTools(unittest.TestCase):
-    def run_reply(self, chat_side_effect, tweak=None):
+class _OllamaBase(unittest.TestCase):
+    QUESTION = "steve how do I reset my router?"
+
+    def run_reply(self, chat_side_effect, tweak=None, question=None):
         brain = ai.Brain(_State())
         out = io.StringIO()
         with TempConfig(tweak or _cfg(provider="ollama", model="qwen3.5:4b")), \
@@ -197,8 +199,11 @@ class OllamaTools(unittest.TestCase):
                 mock.patch.object(ai.Brain, "_ollama_chat", side_effect=chat_side_effect) as chat, \
                 mock.patch("web.run_tool", return_value=("SEARCH RESULTS", False)) as rt, \
                 mock.patch("web.augment", return_value=None):
-            reply = brain._ask_sync("guild:5", "steve what's the newest GPU?")
+            reply = brain._ask_sync("guild:5", question or self.QUESTION)
         return reply, chat, rt, out.getvalue()
+
+
+class OllamaTools(_OllamaBase):
 
     def test_tool_call_loop(self):
         replies = [
@@ -450,7 +455,7 @@ class SpendGuard(unittest.TestCase):
         self.assertEqual(ai.request_cost("claude-haiku-5-5", None), 0.0)
 
 
-class OllamaNudge(OllamaTools):
+class OllamaNudge(_OllamaBase):
     def test_promise_without_tool_call_gets_nudged(self):
         replies = [
             {"message": {"role": "assistant", "content": "I can help with that, let me check."}},
@@ -484,3 +489,36 @@ class OllamaNudge(OllamaTools):
             reply, chat, _, _ = self.run_reply([{"message": {"role": "assistant", "content": text}}])
             self.assertEqual(reply, text)
             self.assertEqual(chat.call_count, 1, text)
+
+
+class LocalPreSearch(_OllamaBase):
+    def test_fresh_question_is_searched_first(self):
+        reply, chat, rt, _ = self.run_reply(
+            [{"message": {"role": "assistant", "content": "Python 3.15.2 (python.org)."}}],
+            question="[Sam says in Discord chat]: what's the latest Python version?")
+        rt.assert_called_once_with("web_search", {"query": "what's the latest Python version?"})
+        user_msg = chat.call_args_list[0].args[1]["messages"][-1]["content"]
+        self.assertIn("SEARCH RESULTS", user_msg)
+        self.assertEqual(reply, "Python 3.15.2 (python.org).")
+
+    def test_plain_question_not_presearched(self):
+        brain = ai.Brain(_State())
+        with TempConfig(_cfg(provider="ollama")), contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(ai.Brain, "_ensure_ollama_model"), \
+                mock.patch.object(ai.Brain, "_ollama_chat",
+                                  return_value={"message": {"content": "2007."}}), \
+                mock.patch("web.run_tool") as rt:
+            self.assertEqual(brain._ask_sync("dm:1", "[Sam says]: what year was the first iPhone?"), "2007.")
+        rt.assert_not_called()
+
+    def test_presearch_can_be_turned_off(self):
+        def off(c):
+            _cfg(provider="ollama", model="qwen3.5:4b")(c)
+            c["web"]["localPreSearch"] = False
+        _, _, rt, _ = self.run_reply([{"message": {"role": "assistant", "content": "x"}}], off,
+                                     question="what's the latest Python version?")
+        rt.assert_not_called()
+
+    def test_stale_knowledge_answer_gets_nudged(self):
+        self.assertTrue(ai.PROMISE_RE.search("The latest version as of my last update is 3.10.0."))
+        self.assertTrue(ai.PROMISE_RE.search("Based on my knowledge cutoff, it's X."))
