@@ -1,6 +1,7 @@
 # AI Club Assistant (Steve)
 discord.py>=2.4.0     # 2.4+ needed for voice channel status (VoiceChannel.edit(status=...))
 websockets>=12.0
+anthropic>=2.0,<3   # Claude provider (ai.provider = "claude")
 psutil>=5.9.0     # CPU/RAM stats for the admin UI (GPU/VRAM uses nvidia-smi if present)
 
 # Voice (/join): capture, transcription, TTS

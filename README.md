@@ -104,7 +104,22 @@ Config lives in `config.json` (hot-reloaded on most paths):
   separated, of the club officer(s) who get access to `/say`, `/mode`,
   `/addprompt`, and `/reset`
 - `ai.provider` — `"ollama"` (default, points at a local/LAN Ollama box) or
-  `"claude"` (set `ai.claudeApiKey`)
+  `"claude"` (set `ai.claudeApiKey`; `ai.claudeModel`, e.g. `claude-haiku-5-5`,
+  and `ai.claudeEffort` — `low`/`medium`/`high` — for how hard it thinks)
+- **Web tools** — with `web.enabled` and `web.autoSearch` (both default on),
+  the model can call `web_search` (DuckDuckGo, free) and `fetch_url` itself
+  whenever it needs current facts, up to `web.maxToolRounds` (5) per reply.
+  Ollama models without tool support fall back to the old "look up X" /
+  pasted-link lookups.
+- **Never paying for Claude** — if Claude runs out of credit, hits a billing
+  error or the account's spend cap, or the key is rejected, Steve pauses
+  Claude for `ai.claudePauseMinutes` (360) and answers with the local Ollama
+  model (same web tools) meanwhile; rate limits pause it briefly. Set
+  `ai.claudeMonthlyBudgetUSD` to also stop using Claude once Steve's own
+  tally (`claude_usage.json`, from the API's token counts) reaches that much
+  in a month. `ai.fallbackToOllama` (default true) also covers one-off
+  errors and declined requests. To be sure you're never charged, also keep
+  auto-reload off / no payment method on the Anthropic account.
 - `discord.chatChannelIds` — list of channel IDs Steve may talk in;
   empty = all channels he can see
 

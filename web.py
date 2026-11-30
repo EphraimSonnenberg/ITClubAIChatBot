@@ -186,17 +186,137 @@ def fetch_page(url, max_chars, timeout):
     return _strip_html(html)[:max_chars] if html else None
 
 
-def search_web(query, max_chars, timeout):
+_ROW_RE = re.compile(r"(?is)<tr([^>]*)>(.*?)</tr>")
+_LINK_RE = re.compile(r"""(?is)<a[^>]*href=["']([^"']+)["'][^>]*class=["']result-link["'][^>]*>(.*?)</a>""")
+_SNIPPET_RE = re.compile(r"""(?is)<td[^>]*class=["']result-snippet["'][^>]*>(.*?)</td>""")
+
+
+def _real_url(href):
+    """DDG lite links go through //duckduckgo.com/l/?uddg=<real url>."""
+    href = unescape(href)
+    if href.startswith("//"):
+        href = "https:" + href
+    u = urllib.parse.urlparse(href)
+    if u.hostname and u.hostname.endswith("duckduckgo.com") and u.path.startswith("/l/"):
+        target = urllib.parse.parse_qs(u.query).get("uddg", [""])[0]
+        if target:
+            return target
+    return href
+
+
+def parse_ddg_lite(html, limit=8):
+    """DuckDuckGo lite results page -> [{"title", "url", "snippet"}], ads
+    (rows marked result-sponsored, and anything pointing back at
+    duckduckgo.com) left out."""
+    results = []
+    current = None
+    for attrs, row in _ROW_RE.findall(html):
+        if "result-sponsored" in attrs:
+            current = None
+            continue
+        m = _LINK_RE.search(row)
+        if m:
+            url = _real_url(m.group(1))
+            host = (urllib.parse.urlparse(url).hostname or "").lower()
+            if not host or host.endswith("duckduckgo.com"):
+                current = None
+                continue
+            current = {"title": _strip_html(m.group(2)), "url": url, "snippet": ""}
+            results.append(current)
+            if len(results) >= limit:
+                break
+            continue
+        m = _SNIPPET_RE.search(row)
+        if m and current is not None and not current["snippet"]:
+            current["snippet"] = _strip_html(m.group(1))
+    return results
+
+
+def search_results(query, timeout, limit=8):
     url = "https://lite.duckduckgo.com/lite/?q=" + urllib.parse.quote(query)
     html = _get(url, timeout)
-    if not html:
-        return None
-    titles = [_strip_html(t) for t in
-              re.findall(r"(?s)class='result-link'[^>]*>(.*?)</a>", html)]
-    snippets = [_strip_html(s) for s in
-                re.findall(r"(?s)class='result-snippet'[^>]*>(.*?)</td>", html)]
-    results = [f"- {t}: {s}" for t, s in zip(titles, snippets) if t][:5]
-    return "\n".join(results)[:max_chars] or None
+    return parse_ddg_lite(html or "", limit)
+
+
+def search_web(query, max_chars, timeout):
+    results = search_results(query, timeout, limit=5)
+    lines = [f"- {r['title']}: {r['snippet']}" for r in results if r["title"]]
+    return "\n".join(lines)[:max_chars] or None
+
+
+# ---------------- tools the AI can call on its own ----------------
+
+TOOL_SPECS = [
+    {
+        "name": "web_search",
+        "description": (
+            "Search the web (DuckDuckGo). Use it whenever the answer depends on current or "
+            "specific facts you aren't sure of: prices, releases, versions, news, docs, error "
+            "messages, specs. Returns titles, URLs and snippets; open the most promising "
+            "result with fetch_url when the snippet isn't enough."),
+        "input_schema": {
+            "type": "object",
+            "properties": {"query": {"type": "string", "description": "What to search for"}},
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "fetch_url",
+        "description": (
+            "Read the text of a public web page (http/https). Use it for links people paste "
+            "and for search results worth reading in full. Private/LAN addresses are refused."),
+        "input_schema": {
+            "type": "object",
+            "properties": {"url": {"type": "string", "description": "Full http(s) URL"}},
+            "required": ["url"],
+            "additionalProperties": False,
+        },
+    },
+]
+
+
+def tools_enabled():
+    """Web tools are on when web access is on and web.autoSearch isn't false."""
+    cfg = _cfg()
+    return bool(cfg.get("enabled", True)) and bool(cfg.get("autoSearch", True))
+
+
+def run_tool(name, args):
+    """Run one AI tool call. Returns (text, is_error); never raises."""
+    cfg = _cfg()
+    timeout = int(cfg.get("timeout", 10))
+    page_chars = int(cfg.get("toolMaxChars", 6000))
+    args = args if isinstance(args, dict) else {}
+    try:
+        if name == "web_search":
+            query = str(args.get("query") or "").strip()
+            if not query:
+                return "web_search needs a query", True
+            results = search_results(query, timeout)
+            print(f"[web] tool search '{query}' -> {len(results)} results")
+            if not results:
+                return f"No results for {query!r}.", False
+            return "\n\n".join(f"{i}. {r['title']}\n{r['url']}\n{r['snippet']}"
+                               for i, r in enumerate(results, 1)), False
+        if name == "fetch_url":
+            url = str(args.get("url") or "").strip()
+            if not URL_RE.fullmatch(url):
+                return "fetch_url needs a full http(s) URL", True
+            try:
+                html = _get(url, timeout)
+            except BlockedURL:
+                print(f"[web] tool fetch blocked: {url}")
+                return "That address is private/local and can't be fetched.", True
+            if not html:
+                return "That page isn't text (or is empty).", True
+            text = _strip_html(html)[:page_chars]
+            print(f"[web] tool fetched {url} ({len(text)} chars)")
+            return text or "The page had no readable text.", False
+        return f"Unknown tool {name!r}", True
+    except Exception as e:
+        print(f"[web] tool {name} error: {e}")
+        return f"{name} failed: {e}", True
 
 
 def augment(prompt):
