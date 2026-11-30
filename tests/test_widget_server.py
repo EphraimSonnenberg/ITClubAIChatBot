@@ -404,3 +404,27 @@ class SecretsEndpoint(_HttpBase):
         self.assertEqual(self.tc.read()["ai"]["claudeApiKey"], key)
         self.assertEqual(self.brain._claude_paused_until, 0.0)
         self.assertIn("next message", json.loads(body)["note"])
+
+
+@unittest.skipUnless(HAVE_DEPS, "widget_server deps missing")
+class PortCheckNoise(unittest.IsolatedAsyncioTestCase):
+    """Port health checks (connect, then hang up without a handshake) must
+    not log errors - websockets 16 logged a full traceback for each one,
+    every 20 s on the live bot. requirements.txt needs websockets>=17."""
+
+    async def test_bare_tcp_check_logs_nothing(self):
+        tc = TempConfig().start()
+        self.addCleanup(tc.stop)
+        port = _free_port()
+        bc = widget_server.Broadcaster()
+        with contextlib.redirect_stdout(io.StringIO()):
+            task = asyncio.create_task(bc.serve(port))
+            await asyncio.sleep(0.3)
+        with self.assertNoLogs("websockets.server", level="WARNING"):
+            r, w = await asyncio.open_connection("127.0.0.1", port)
+            w.close()
+            await w.wait_closed()
+            await asyncio.sleep(0.3)
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
