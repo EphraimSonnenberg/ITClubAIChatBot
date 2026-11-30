@@ -28,7 +28,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 
-from state import BASE, key_parts, load_config, parse_ids
+from state import BASE, channel_ids, key_parts, load_config, server_prompt
 
 DEFAULT_CLAUDE_MODEL = "claude-haiku-4-5-20251001"
 MEMORY_PATH = BASE / "memory.json"
@@ -313,14 +313,14 @@ class Brain:
 
     def system_prompt_for(self, key, cfg):
         """Personality for this conversation: a server's own prompt
-        (discord.guildPrompts, keyed by server ID) wins; then the
-        always-respond channels' prompt; then the active mode's prompt."""
+        (discord.servers.<id>.systemPrompt) wins; then the always-respond
+        channels' prompt; then the active mode's prompt."""
         dcfg = cfg.get("discord", {})
         gid, cid = key_parts(key)
-        guild_prompt = str((dcfg.get("guildPrompts") or {}).get(str(gid), "") or "").strip() if gid else ""
+        guild_prompt = server_prompt(dcfg, gid)
         if guild_prompt:
             return guild_prompt
-        if cid and cid in parse_ids(dcfg.get("alwaysRespondChannelId")):
+        if cid and cid in channel_ids(dcfg, "alwaysRespondChannelId"):
             fun_prompt = (dcfg.get("alwaysRespondSystemPrompt") or "").strip()
             if fun_prompt:
                 return fun_prompt

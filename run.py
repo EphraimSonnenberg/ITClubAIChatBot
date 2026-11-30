@@ -50,6 +50,9 @@ async def main():
         return None
 
     ctx.voice_status = voice_status
+    ctx.discord_ready = bot.is_ready
+    ctx.discord_info = bot.discord_info
+    ctx.on_servers_saved = bot.sync_home_voice
     start_http_server(int(wcfg.get("httpPort", 8789)), ctx)
 
     async def run_discord():

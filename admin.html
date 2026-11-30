@@ -108,6 +108,14 @@
     max-width: 640px; width: 100%; max-height: 86vh; overflow-y: auto;
     padding: 22px 24px; display: none; }
   .modal.active { display: block; }
+  #modal-servers { max-width: 760px; }
+  .server { border: 1px solid #24243a; border-radius: 12px; padding: 14px 16px; margin: 14px 0; }
+  .server h3 { font-size: 15px; margin: 0 0 2px; }
+  .server .sid { font-size: 11px; color: #6c6c84; }
+  .thread-list { max-height: 190px; overflow-y: auto; border: 1px solid #24243a; border-radius: 8px;
+    padding: 6px 10px; margin-top: 4px; }
+  .thread-list .checkline { margin: 4px 0; }
+  .thread-list .cat { font-size: 11px; color: #6c6c84; text-transform: uppercase; margin: 8px 0 2px; }
   .modal-title { font-size: 16px; font-weight: 700; margin: 0 0 4px; }
   .modal-desc { font-size: 12px; color: #8888a0; margin-bottom: 8px; }
 </style>
@@ -197,6 +205,11 @@
       <div class="card-top"><div class="card-icon">🎙️</div><div class="card-edit">✎</div></div>
       <div class="card-title">Voice & Wake Word</div>
       <div class="card-desc">Mic sensitivity, pause timing, and TTS rate.</div>
+    </div>
+    <div class="card" onclick="openServers()">
+      <div class="card-top"><div class="card-icon">🗂️</div><div class="card-edit">✎</div></div>
+      <div class="card-title">Servers &amp; Channels</div>
+      <div class="card-desc">Per server: voice channel, always-on channel, thread-reply channels, personality.</div>
     </div>
     <div class="card" onclick="openModal('modal-web')">
       <div class="card-top"><div class="card-icon">🌐</div><div class="card-edit">✎</div></div>
@@ -291,29 +304,15 @@
         <input type="text" id="discord_adminName">
       </div>
     </div>
-    <div class="row">
-      <div>
-        <label>Always-respond channel ID <span class="hint">(no wake word needed here)</span></label>
-        <input type="text" id="discord_alwaysRespondChannelId">
-      </div>
-      <div>
-        <label>Home text channel ID(s) <span class="hint">(one per server, comma-separated)</span></label>
-        <input type="text" id="discord_homeTextChannelId">
-      </div>
-      <div>
-        <label>Home voice channel ID(s) <span class="hint">(one per server, comma-separated)</span></label>
-        <input type="text" id="discord_homeVoiceChannelId">
-      </div>
-    </div>
+    <div class="hint">Which channels Steve uses in each server (voice, always-on, thread replies) is set under
+      <a href="#servers" onclick="openServers(); return false;" style="color:#b9a8ff;">Servers &amp; Channels</a>.</div>
     <label>Always-respond channel personality <span class="hint">(overrides the base system prompt just for that channel — e.g. a funnier, more casual voice)</span></label>
     <textarea id="discord_alwaysRespondSystemPrompt" rows="3"></textarea>
     <label>Allowed chat channel IDs <span class="hint">(comma-separated, blank = all)</span></label>
     <input type="text" id="discord_chatChannelIds">
-    <label>Thread-reply channel IDs <span class="hint">(comma-separated — replies here go into a thread instead of the channel)</span></label>
-    <input type="text" id="discord_threadReplyChannelIds">
     <div class="row">
-      <div class="checkline"><input type="checkbox" id="discord_onlyHomeChannels"><label for="discord_onlyHomeChannels">Only talk in home text channel</label></div>
-      <div class="checkline"><input type="checkbox" id="discord_autoJoinVoice"><label for="discord_autoJoinVoice">Auto-join home voice channel</label></div>
+      <div class="checkline"><input type="checkbox" id="discord_onlyHomeChannels"><label for="discord_onlyHomeChannels">Only talk in each server's home text channel</label></div>
+      <div class="checkline"><input type="checkbox" id="discord_autoJoinVoice"><label for="discord_autoJoinVoice">Auto-join each server's voice channel</label></div>
       <div class="checkline"><input type="checkbox" id="discord_respondToName"><label for="discord_respondToName">Respond when "steve" is said</label></div>
       <div class="checkline"><input type="checkbox" id="discord_replyToAllDMs"><label for="discord_replyToAllDMs">Reply to DMs from anyone <span class="hint">(off = only the officer's DMs)</span></label></div>
       <div class="checkline"><input type="checkbox" id="discord_speakTextRepliesInVoice"><label for="discord_speakTextRepliesInVoice">Speak text-channel replies aloud in voice <span class="hint">(off = voice only speaks actual voice-call replies)</span></label></div>
@@ -355,6 +354,18 @@
       <button onclick="saveConfig()">Save changes</button>
       <button class="secondary" onclick="closeModal()">Cancel</button>
       <span id="msg4" class="msg"></span>
+    </div>
+  </div>
+
+  <div class="modal" id="modal-servers">
+    <div class="modal-title">Servers &amp; Channels</div>
+    <div class="modal-desc">Each server Steve is in, with its own channels and personality. Saving applies right away —
+      Steve moves to a new voice channel straight after you save.</div>
+    <div id="servers_body"><div class="hint">Loading servers…</div></div>
+    <div class="save-row">
+      <button onclick="saveServers()">Save servers</button>
+      <button class="secondary" onclick="closeModal()">Cancel</button>
+      <span id="msg_servers" class="msg"></span>
     </div>
   </div>
 
@@ -493,12 +504,8 @@ async function loadConfig() {
 
   set('discord_adminUserId', d.adminUserId || '');
   set('discord_adminName', d.adminName || '');
-  set('discord_alwaysRespondChannelId', d.alwaysRespondChannelId || '');
   set('discord_alwaysRespondSystemPrompt', d.alwaysRespondSystemPrompt || '');
-  set('discord_homeTextChannelId', d.homeTextChannelId || '');
-  set('discord_homeVoiceChannelId', d.homeVoiceChannelId || '');
   set('discord_chatChannelIds', (d.chatChannelIds || []).join(','));
-  set('discord_threadReplyChannelIds', (d.threadReplyChannelIds || []).join(','));
   setChecked('discord_onlyHomeChannels', d.onlyHomeChannels);
   setChecked('discord_autoJoinVoice', d.autoJoinVoice);
   setChecked('discord_respondToName', d.respondToName !== false);
@@ -602,12 +609,8 @@ async function saveConfig() {
     profiles: collectProfiles(),
     discord: {
       adminUserId: val('discord_adminUserId'), adminName: val('discord_adminName'),
-      alwaysRespondChannelId: val('discord_alwaysRespondChannelId'),
       alwaysRespondSystemPrompt: val('discord_alwaysRespondSystemPrompt'),
-      homeTextChannelId: val('discord_homeTextChannelId'),
-      homeVoiceChannelId: val('discord_homeVoiceChannelId'),
       chatChannelIds: val('discord_chatChannelIds').split(',').map(s => s.trim()).filter(Boolean),
-      threadReplyChannelIds: val('discord_threadReplyChannelIds').split(',').map(s => s.trim()).filter(Boolean),
       onlyHomeChannels: checked('discord_onlyHomeChannels'),
       autoJoinVoice: checked('discord_autoJoinVoice'),
       respondToName: checked('discord_respondToName'),
@@ -648,6 +651,143 @@ async function saveSecrets() {
   } catch (e) {
     document.getElementById('secretsMsg').textContent = 'Save failed.';
     document.getElementById('secretsMsg').className = 'msg err';
+  }
+}
+
+// ---------------- Servers & Channels ----------------
+let SERVERS = null;   // last /admin/discord response
+
+function el(tag, props = {}, ...children) {
+  const e = document.createElement(tag);
+  Object.assign(e, props);
+  children.forEach(c => e.append(c));
+  return e;
+}
+
+function channelSelect(id, channels, current, noneLabel) {
+  const sel = el('select', { id });
+  sel.append(el('option', { value: '', textContent: noneLabel }));
+  let found = false;
+  channels.forEach(ch => {
+    const label = (ch.category ? ch.category + ' / ' : '') + '#' + ch.name;
+    sel.append(el('option', { value: ch.id, textContent: label }));
+    if (ch.id === current) found = true;
+  });
+  if (current && !found) sel.append(el('option', { value: current, textContent: `unknown channel ${current}` }));
+  sel.value = current || '';
+  return sel;
+}
+
+function firstId(v) {
+  return String(Array.isArray(v) ? (v[0] || '') : (v || '')).split(/[,\s]+/).filter(Boolean)[0] || '';
+}
+
+function idList(v) {
+  return (Array.isArray(v) ? v.map(String) : String(v || '').split(/[,\s]+/)).filter(Boolean);
+}
+
+function renderServers(info) {
+  const body = document.getElementById('servers_body');
+  body.replaceChildren();
+  if (!info.ready) {
+    body.append(el('div', { className: 'hint', textContent:
+      'Steve isn\'t connected to Discord right now, so the channel lists can\'t be loaded. ' +
+      'Check the bot token, then reopen this screen.' }));
+    return;
+  }
+  if (!info.guilds.length) {
+    body.append(el('div', { className: 'hint', textContent: 'Steve isn\'t in any servers yet.' }));
+    return;
+  }
+  info.guilds.forEach(g => {
+    const cfg = info.servers[g.id] || {};
+    const box = el('div', { className: 'server' });
+    box.dataset.guild = g.id;
+    box.dataset.name = g.name;
+    box.append(el('h3', { textContent: g.name }), el('div', { className: 'sid', textContent: 'server ID ' + g.id }));
+
+    const row = el('div', { className: 'row' });
+    const v = el('div'); v.append(el('label', { textContent: 'Voice channel' }),
+      channelSelect(`srv_${g.id}_voice`, g.voice, firstId(cfg.homeVoiceChannelId), '— none —'));
+    const a = el('div'); a.append(el('label', { textContent: 'Always-on channel (answers every message)' }),
+      channelSelect(`srv_${g.id}_always`, g.text, firstId(cfg.alwaysRespondChannelId), '— none —'));
+    row.append(v, a);
+    box.append(row);
+
+    const h = el('div'); h.append(el('label', { textContent: 'Home text channel (used by "only talk in home channel")' }),
+      channelSelect(`srv_${g.id}_home`, g.text, firstId(cfg.homeTextChannelId), '— none —'));
+    box.append(h);
+
+    box.append(el('label', { textContent: 'Thread-reply channels (Steve answers in a new thread)' }));
+    const list = el('div', { className: 'thread-list' });
+    const chosen = new Set(idList(cfg.threadReplyChannelIds));
+    let lastCat = null;
+    g.text.forEach(ch => {
+      if (ch.category !== lastCat) {
+        lastCat = ch.category;
+        if (ch.category) list.append(el('div', { className: 'cat', textContent: ch.category }));
+      }
+      const line = el('div', { className: 'checkline' });
+      const cb = el('input', { type: 'checkbox', id: `srv_${g.id}_t_${ch.id}`, checked: chosen.has(ch.id) });
+      cb.dataset.channel = ch.id;
+      line.append(cb, el('label', { htmlFor: cb.id, textContent: '#' + ch.name }));
+      list.append(line);
+      chosen.delete(ch.id);
+    });
+    chosen.forEach(id => {     // configured but not visible to Steve any more
+      const line = el('div', { className: 'checkline' });
+      const cb = el('input', { type: 'checkbox', id: `srv_${g.id}_t_${id}`, checked: true });
+      cb.dataset.channel = id;
+      line.append(cb, el('label', { htmlFor: cb.id, textContent: `unknown channel ${id}` }));
+      list.append(line);
+    });
+    if (!g.text.length) list.append(el('div', { className: 'hint', textContent: 'No text channels visible to Steve.' }));
+    box.append(list);
+
+    box.append(el('label', { textContent: 'Personality for this server (blank = the normal mode prompt)' }));
+    box.append(el('textarea', { id: `srv_${g.id}_prompt`, rows: 4, value: cfg.systemPrompt || '' }));
+    body.append(box);
+  });
+}
+
+async function openServers() {
+  openModal('modal-servers');
+  document.getElementById('msg_servers').textContent = '';
+  try {
+    SERVERS = await api('/admin/discord');
+    renderServers(SERVERS);
+  } catch (e) {
+    if (!(e instanceof AuthError))
+      document.getElementById('servers_body').replaceChildren(
+        el('div', { className: 'hint', textContent: 'Couldn\'t load servers — is Steve running?' }));
+  }
+}
+
+async function saveServers() {
+  const msg = document.getElementById('msg_servers');
+  if (!SERVERS || !SERVERS.ready) { msg.textContent = 'Nothing to save yet.'; msg.className = 'msg err'; return; }
+  // keep settings for servers Steve can't see right now (left, or outage)
+  const out = {};
+  Object.entries(SERVERS.servers || {}).forEach(([gid, cfg]) => { out[gid] = cfg; });
+  document.querySelectorAll('#servers_body .server').forEach(box => {
+    const gid = box.dataset.guild;
+    out[gid] = {
+      name: box.dataset.name,
+      homeVoiceChannelId: val(`srv_${gid}_voice`),
+      alwaysRespondChannelId: val(`srv_${gid}_always`),
+      homeTextChannelId: val(`srv_${gid}_home`),
+      threadReplyChannelIds: [...box.querySelectorAll('.thread-list input:checked')].map(cb => cb.dataset.channel),
+      systemPrompt: val(`srv_${gid}_prompt`),
+    };
+  });
+  try {
+    await api('/admin/config', { discord: { servers: out } });
+    msg.textContent = 'Saved — applied.';
+    msg.className = 'msg';
+    SERVERS = await api('/admin/discord');
+  } catch (e) {
+    msg.textContent = e instanceof AuthError ? 'Signed out — sign in and save again.' : 'Save failed — is Steve running?';
+    msg.className = 'msg err';
   }
 }
 
@@ -764,6 +904,7 @@ async function start() {
   try { await loadConfig(); } catch (e) { /* login screen or offline */ }
   await loadLog();
   await loadHardware();
+  if (location.hash === '#servers') openServers();
   if (started) return;
   started = true;
   setInterval(loadStatus, 5000);

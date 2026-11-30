@@ -11,6 +11,7 @@
 
 import datetime
 import io
+import os
 import re
 import time
 
@@ -18,7 +19,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from state import load_config, parse_ids, update_config  # noqa: F401  (parse_ids re-exported)
+from state import (channel_ids, load_config, migrate_to_servers, parse_ids,  # noqa: F401
+                   servers, update_config)
 from voice import VoiceManager
 
 NAME_RE = re.compile(r"^\s*steve\b", re.IGNORECASE)   # must START with "steve", not just mention it
@@ -109,7 +111,7 @@ def create_bot(state, brain, broadcaster):
         # home lockdown: when enabled, Steve only talks in his home text
         # channel - one per server (homeTextChannelId can list several);
         # a server with no home channel listed isn't locked down
-        homes = parse_ids(dcfg.get("homeTextChannelId"))
+        homes = channel_ids(dcfg, "homeTextChannelId")
         if dcfg.get("onlyHomeChannels") and homes:
             here = home_for_guild(homes, guild) if guild is not None else homes
             if here:
@@ -118,6 +120,91 @@ def create_bot(state, brain, broadcaster):
         return not ids or str(channel_id) in ids
 
     bot.channel_allowed = channel_allowed
+
+    def migrate_flat_settings():
+        """Move the old comma-separated channel settings into
+        discord.servers.<server id> (first start after updating). A backup
+        of config.json is kept as config.json.bak-before-servers."""
+        dcfg = load_config().get("discord", {})
+        if not any(parse_ids(dcfg.get(f)) for f in ("homeVoiceChannelId", "alwaysRespondChannelId",
+                                                      "homeTextChannelId", "threadReplyChannelIds")) \
+                and not dcfg.get("guildPrompts"):
+            return
+
+        def guild_of(cid):
+            try:
+                ch = bot.get_channel(int(cid))
+            except ValueError:
+                return None
+            return str(ch.guild.id) if ch is not None and getattr(ch, "guild", None) else None
+
+        def name_of(gid):
+            g = bot.get_guild(int(gid)) if str(gid).isdigit() else None
+            return g.name if g else ""
+
+        import shutil
+        from state import CONFIG_PATH
+        backup = CONFIG_PATH.with_name("config.json.bak-before-servers")
+        if not backup.exists():
+            try:
+                shutil.copy2(CONFIG_PATH, backup)
+                os.chmod(backup, 0o600)
+            except OSError as e:
+                print(f"[discord] couldn't back up config.json before migrating: {e}")
+        moved = []
+        update_config(lambda c: moved.extend(
+            migrate_to_servers(c.setdefault("discord", {}), guild_of, name_of)))
+        for line in moved:
+            print(f"[discord] moved {line}")
+
+    async def sync_home_voice():
+        """Be in each server's configured home voice channel (when
+        autoJoinVoice is on): join it, or move there from another channel in
+        that server. Runs at startup and whenever the Servers settings are
+        saved in the admin UI."""
+        dcfg = load_config().get("discord", {})
+        if not dcfg.get("autoJoinVoice"):
+            return
+        done = set()
+        for home_vc in channel_ids(dcfg, "homeVoiceChannelId"):
+            try:
+                channel = bot.get_channel(int(home_vc))
+            except ValueError:
+                print(f"[voice] home voice channel {home_vc!r} isn't a channel ID")
+                continue
+            if not isinstance(channel, discord.VoiceChannel):
+                print(f"[voice] home voice channel {home_vc} is not a voice channel Steve can see")
+                continue
+            if channel.guild.id in done:
+                continue
+            done.add(channel.guild.id)
+            vc = channel.guild.voice_client
+            if vc and vc.is_connected() and vc.channel and vc.channel.id == channel.id:
+                continue
+            try:
+                await voice_mgr.join(channel, bot)
+                print(f"[voice] joined home channel: {channel.name} ({channel.guild.name})")
+            except Exception as e:
+                print(f"[voice] joining {channel.name} failed: {e}")
+
+    bot.sync_home_voice = sync_home_voice
+
+    async def discord_info():
+        """Servers Steve is in, with their channels, for the admin UI."""
+        out = []
+        for g in sorted(bot.guilds, key=lambda g: g.name.lower()):
+            text, voice = [], []
+            for ch in sorted(g.channels, key=lambda c: (getattr(c, "position", 0), c.id)):
+                cat = ch.category.name if getattr(ch, "category", None) else ""
+                item = {"id": str(ch.id), "name": ch.name, "category": cat}
+                if isinstance(ch, (discord.VoiceChannel, discord.StageChannel)):
+                    voice.append(item)
+                elif isinstance(ch, discord.TextChannel):
+                    text.append(item)
+            out.append({"id": str(g.id), "name": g.name, "text": text, "voice": voice})
+        return out
+
+    bot.discord_info = discord_info
 
     async def show_on_stream(source, user, question, reply):
         await broadcaster.send({
@@ -134,7 +221,7 @@ def create_bot(state, brain, broadcaster):
         under the thread's key, and Steve "forgets" the question that started
         the thread. Returns the thread, or None if not applicable/failed
         (caller falls back to a normal inline reply)."""
-        thread_ids = [str(i) for i in dcfg.get("threadReplyChannelIds", [])]
+        thread_ids = channel_ids(dcfg, "threadReplyChannelIds")
         if str(cid) not in thread_ids or isinstance(message.channel, discord.Thread):
             return None
         try:
@@ -158,28 +245,8 @@ def create_bot(state, brain, broadcaster):
             bot.tree.copy_global_to(guild=guild)
             await bot.tree.sync(guild=guild)
             print(f"[discord] slash commands synced to: {guild.name}")
-        # auto-join Steve's home voice channel(s) - one per server
-        dcfg = load_config().get("discord", {})
-        if dcfg.get("autoJoinVoice"):
-            joined_guilds = set()
-            for home_vc in parse_ids(dcfg.get("homeVoiceChannelId")):
-                try:
-                    channel = bot.get_channel(int(home_vc))
-                except ValueError:
-                    print(f"[voice] homeVoiceChannelId {home_vc!r} isn't a channel ID")
-                    continue
-                if not isinstance(channel, discord.VoiceChannel):
-                    print(f"[voice] homeVoiceChannelId {home_vc} is not a voice channel Steve can see")
-                    continue
-                if channel.guild.id in joined_guilds:
-                    print(f"[voice] skipping {channel.name}: already joined a home channel in {channel.guild.name}")
-                    continue
-                try:
-                    await voice_mgr.join(channel, bot)
-                    joined_guilds.add(channel.guild.id)
-                    print(f"[voice] auto-joined home channel: {channel.name} ({channel.guild.name})")
-                except Exception as e:
-                    print(f"[voice] auto-join of {channel.name} failed: {e}")
+        migrate_flat_settings()
+        await sync_home_voice()
 
     @bot.event
     async def on_voice_state_update(member, before, after):
@@ -224,14 +291,14 @@ def create_bot(state, brain, broadcaster):
         # threadReplyChannelIds is its own running conversation - once he's
         # replied there, keep answering every message in it without needing
         # the wake word/mention again
-        thread_ids = [str(i) for i in dcfg.get("threadReplyChannelIds", [])]
+        thread_ids = channel_ids(dcfg, "threadReplyChannelIds")
         in_reply_thread = (isinstance(message.channel, discord.Thread)
                            and str(getattr(message.channel, "parent_id", "")) in thread_ids)
         check_cid = message.channel.parent_id if in_reply_thread else cid
 
         mentioned = bot.user in message.mentions
         named = dcfg.get("respondToName", True) and NAME_RE.match(text)
-        always = str(cid) in parse_ids(dcfg.get("alwaysRespondChannelId"))
+        always = str(cid) in channel_ids(dcfg, "alwaysRespondChannelId")
         cooldown = int(dcfg.get("replyCooldownSeconds", 8))
 
         if (mentioned or named or always or in_reply_thread) and channel_allowed(dcfg, check_cid, message.guild):
@@ -271,7 +338,7 @@ def create_bot(state, brain, broadcaster):
     async def ask_cmd(interaction: discord.Interaction, question: str):
         await interaction.response.defer()
         dcfg = load_config().get("discord", {})
-        thread_ids = [str(i) for i in dcfg.get("threadReplyChannelIds", [])]
+        thread_ids = channel_ids(dcfg, "threadReplyChannelIds")
         cid = interaction.channel_id
 
         # create the thread BEFORE asking the AI (same reasoning as
@@ -331,7 +398,7 @@ def create_bot(state, brain, broadcaster):
     async def help_cmd(interaction: discord.Interaction):
         cfg = load_config()
         dcfg = cfg.get("discord", {})
-        always_here = home_for_guild(parse_ids(dcfg.get("alwaysRespondChannelId")), interaction.guild)
+        always_here = home_for_guild(channel_ids(dcfg, "alwaysRespondChannelId"), interaction.guild)
         always_note = (f"\nIn <#{always_here[0]}> I answer every message, no need to say my name.\n"
                        if always_here else "\n")
         web_note = ('\nPaste a link and I\'ll read it, or say "look up X" / "search for X" and '
@@ -358,7 +425,7 @@ def create_bot(state, brain, broadcaster):
             return
         channel = interaction.user.voice.channel
         dcfg = load_config().get("discord", {})
-        homes = home_for_guild(parse_ids(dcfg.get("homeVoiceChannelId")), interaction.guild)
+        homes = home_for_guild(channel_ids(dcfg, "homeVoiceChannelId"), interaction.guild)
         if dcfg.get("onlyHomeChannels") and homes and str(channel.id) not in homes:
             await interaction.response.send_message(
                 f"Steve only hangs out in <#{homes[0]}> — join him there!",

@@ -37,7 +37,8 @@ from urllib.parse import parse_qs, urlparse
 import websockets
 
 from hwstats import get_hw_stats
-from state import BASE, CONFIG_LOCK, load_config, save_config, update_config
+from state import (BASE, CHANNEL_FIELDS, CONFIG_LOCK, LIST_FIELDS, load_config, parse_ids,
+                   save_config, servers, update_config)
 
 _SECRET_PATHS = (("discord", "botToken"), ("ai", "claudeApiKey"), ("widget", "adminToken"))
 
@@ -83,6 +84,28 @@ def _redact_secrets(cfg):
             safe[section][key] = ""
     safe["secretsSet"] = secrets_set
     return safe
+
+
+def clean_servers(raw):
+    """Validate discord.servers from the admin UI: {server id: {channel
+    fields, systemPrompt, name}} with digit-only IDs. Returns the cleaned
+    dict, or None if it isn't usable."""
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for gid, srv in raw.items():
+        gid = str(gid).strip()
+        if not gid.isdigit() or not isinstance(srv, dict):
+            continue
+        e = {}
+        for field in CHANNEL_FIELDS:
+            ids = [i for i in parse_ids(srv.get(field)) if i.isdigit()]
+            e[field] = ids if field in LIST_FIELDS else (ids[0] if ids else "")
+        e["systemPrompt"] = str(srv.get("systemPrompt") or "")[:8000]
+        if srv.get("name"):
+            e["name"] = str(srv["name"])[:100]
+        out[gid] = e
+    return out
 
 
 def _deep_merge(base, incoming):
@@ -341,6 +364,9 @@ class ControlContext:
         self.broadcaster = broadcaster
         self.loop = loop
         self.voice_status = lambda: None    # run.py swaps in a real callable
+        self.discord_ready = lambda: False  # run.py: bot.is_ready
+        self.discord_info = None            # run.py: coroutine fn -> servers + channels
+        self.on_servers_saved = None        # run.py: coroutine fn, re-syncs voice channels
 
 
 class _WidgetHandler(BaseHTTPRequestHandler):
@@ -399,6 +425,17 @@ class _WidgetHandler(BaseHTTPRequestHandler):
             self._ok(json.dumps({"widget": widget}).encode(), "application/json")
         elif route == "/admin/config":
             self._ok(json.dumps(_redact_secrets(cfg)).encode(), "application/json")
+        elif route == "/admin/discord":
+            ctx = self.ctx
+            info = {"ready": False, "guilds": [], "servers": servers(cfg.get("discord", {}))}
+            if ctx and ctx.discord_info and ctx.discord_ready():
+                try:
+                    info["guilds"] = asyncio.run_coroutine_threadsafe(
+                        ctx.discord_info(), ctx.loop).result(timeout=10)
+                    info["ready"] = True
+                except Exception as e:
+                    print(f"[admin] couldn't list Discord channels: {e}")
+            self._ok(json.dumps(info).encode(), "application/json")
         elif route == "/admin/session":
             self._ok(b'{"ok": true}', "application/json")
         elif route == "/admin/hardware":
@@ -540,14 +577,32 @@ class _WidgetHandler(BaseHTTPRequestHandler):
             # way removing a mode there actually removes it from config.json
             # (a deep-merge could only ever add/overwrite keys, never delete)
             profiles_full = data.pop("profiles", None)
+            # "discord.servers" is a full replace too (the Servers screen sends
+            # every server), and saving it moves Steve to the new voice channels
+            servers_full = None
+            if isinstance(data.get("discord"), dict) and "servers" in data["discord"]:
+                servers_full = clean_servers(data["discord"].pop("servers"))
+                if servers_full is None:
+                    self._reject(400, "discord.servers must be an object")
+                    return
 
             def apply(live):
                 _deep_merge(live, data)
                 if profiles_full is not None:
                     live["profiles"] = profiles_full
+                if servers_full is not None:
+                    d = live.setdefault("discord", {})
+                    d["servers"] = servers_full
+                    # the Servers screen is now the one place for these
+                    for field in CHANNEL_FIELDS:
+                        if field in d:
+                            d[field] = [] if field in LIST_FIELDS else ""
+                    d.pop("guildPrompts", None)
             update_config(apply)
             if isinstance(profiles_full, dict) and "mode" in profiles_full:
                 ctx.state.mode = profiles_full["mode"]
+            if servers_full is not None and ctx and ctx.on_servers_saved:
+                asyncio.run_coroutine_threadsafe(ctx.on_servers_saved(), ctx.loop)
             self._ok(b'{"ok": true}', "application/json")
         elif route == "/admin/secrets":
             token = str(data.get("discordBotToken") or "").strip()
