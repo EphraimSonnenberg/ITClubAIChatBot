@@ -83,6 +83,14 @@ key setup below (do that first).
 
 DMs with the admin always work regardless of the lockdown.
 
+### Soundboard
+| Field | What |
+| --- | --- |
+| `discord.autoSoundboard` | `true` (default) = while Steve is in voice, the AI may play a fitting soundboard sound with a reply on its own |
+| `discord.soundboardCooldownSeconds` | at most one automatic sound per server this often (default 30) |
+| `discord.randomSoundboard` | `true` = play a random soundboard sound every so often while Steve is in voice with people (default `false`; officers can also use `/randomsounds`) |
+| `discord.randomSoundIntervalMinutes` | how often the random sound plays, in minutes (default 10, minimum 0.5) |
+
 ### Web access
 | Field | What |
 | --- | --- |
@@ -170,7 +178,14 @@ missing (mode 600) and points the Vosk model at the bundled copy; with
   `.../widget`; the control panel on your PC connects with
   `python gui.py <VM-IP> --token <admin token>`.
 
-TTS on Linux uses espeak-ng (robotic but works). The install script prints a
+Steve speaks with [Piper](https://github.com/OHF-Voice/piper1-gpl) by
+default, a natural-sounding neural TTS that runs locally on the CPU — no API
+key, no cost. The voice (`voice.piperVoice`, default `en_US-kusal-medium`)
+downloads once into `piper-voices/` when Steve first starts; if it can't be
+loaded (e.g. no internet yet) he falls back to the basic voice. Prefer the
+old robotic voice (pyttsx3 + espeak-ng on Linux)? Untick **Better voice** in
+the admin UI's Voice settings, use `/tts basic`, or set `voice.ttsEngine` to
+`"basic"`. The install script prints a
 ready-made systemd unit so Steve starts on VM boot. The bot binds to the
 LAN on a VM — fine at home, don't port-forward it to the internet.
 
@@ -184,6 +199,7 @@ LAN on a VM — fine at home, don't port-forward it to the internet.
 | Slow replies | check the `[timing]` lines in the log — they name the slow stage (finalize / AI / TTS) |
 | Kicked from voice / garbled hearing | don't remove the DAVE patches in `voice.py` — Discord voice is E2EE and requires them |
 | No sound from Steve in voice | ffmpeg missing from PATH, or no Windows SAPI voice installed |
+| `/soundboard` says it isn't allowed / can't play | give Steve's role **Speak** + **Use Soundboard** in that voice channel (**Use External Sounds** for other servers' sounds), and make sure he isn't server-muted or deafened; you must be in his voice channel too |
 | Live display shows no dot | Steve isn't running, or the browser loaded the page before him — refresh |
 | Ports 8788/8789 busy | another Steve instance is running — close it (or the GUI is attached to it, which is fine) |
 | TTS silent/errors once in a while in voice | pyttsx3's espeak driver occasionally fails a render; Steve retries once automatically with a fresh engine before giving up on that reply |
@@ -201,4 +217,6 @@ needing the wake word again.
 
 Voice tuning knobs (`config.json` → `voice`, or the admin UI): `energyThreshold`
 (default 200, higher = ignores quieter sounds), `pauseThreshold` (silence
-seconds that end an utterance, default 1.5), `ttsRate` (speaking speed).
+seconds that end an utterance, default 1.5), `ttsRate` (speaking speed),
+`ttsEngine` (`"piper"` = the better voice, the default; `"basic"` = the old one), `piperVoice`
+(which Piper voice — samples at https://rhasspy.github.io/piper-samples/).

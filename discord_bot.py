@@ -5,19 +5,25 @@
   reply to whoever actually sent the message.
 - /join pulls Steve into a voice channel: he transcribes everyone with
   Vosk (local) and talks back with TTS.
+- /soundboard plays this server's (or Discord's default) soundboard sounds
+  in the voice channel Steve is in - and while he's in voice, the AI can pick
+  a fitting sound on its own to go with a reply (discord.autoSoundboard).
 - Slash commands for everyone (/ask, /status, /help, /join, /leave,
-  /hallucination) and officer-only controls (/say, /mode, /addprompt, /reset).
+  /soundboard, /hallucination) and officer-only controls (/say, /mode, /addprompt,
+  /tts, /randomsounds, /reset).
 """
 
+import asyncio
 import datetime
 import io
 import os
+import random
 import re
 import time
 
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 from state import (channel_ids, load_config, migrate_to_servers, parse_ids,  # noqa: F401
                    servers, update_config)
@@ -41,6 +47,37 @@ def home_for_guild(ids, guild):
         return []
     mine = {str(c.id) for c in getattr(guild, "channels", [])}
     return [i for i in ids if i in mine]
+
+
+def sound_label(sound):
+    """How a soundboard sound shows up in lists: its emoji (if any) + name."""
+    emoji = getattr(sound, "emoji", None)
+    # custom server emoji would show up as raw <:name:id> markup - skip those
+    if emoji and not getattr(emoji, "id", None):
+        return f"{emoji} {sound.name}"
+    return sound.name
+
+
+def match_sound(sounds, query, fuzzy=True):
+    """Pick a soundboard sound from `sounds` by what the user typed: an exact
+    ID (what autocomplete sends), then an exact name, then (if `fuzzy`) the
+    first name containing it (case-insensitive). None if nothing matches."""
+    q = (query or "").strip()
+    if not q:
+        return None
+    if q.isdigit():
+        for s in sounds:
+            if str(s.id) == q:
+                return s
+    low = q.lower()
+    for s in sounds:
+        if s.name.lower() == low:
+            return s
+    if fuzzy:
+        for s in sounds:
+            if low in s.name.lower():
+                return s
+    return None
 
 
 def _ext_for(lang):
@@ -246,6 +283,9 @@ def create_bot(state, brain, broadcaster):
             await bot.tree.sync(guild=guild)
             print(f"[discord] slash commands synced to: {guild.name}")
         migrate_flat_settings()
+        voice_mgr.warm_up_tts()     # get the better voice downloaded/loaded before the first call
+        if not random_sound_loop.is_running():      # on_ready fires again on every reconnect
+            random_sound_loop.start()
         await sync_home_voice()
 
     @bot.event
@@ -332,17 +372,17 @@ def create_bot(state, brain, broadcaster):
             thread = None if in_reply_thread else await get_reply_thread(message, dcfg, cid, clean)
             key_cid = thread.id if thread else cid
 
+            sounds = await auto_sound_names(message.guild, dcfg)
             async with message.channel.typing():
                 reply = await brain.ask(f"guild:{message.guild.id}:{key_cid}", prompt,
-                                        "discord_chat", message.author.display_name)
+                                        "discord_chat", message.author.display_name, sounds=sounds)
             if reply:
                 if thread:
                     await send_maybe_file(thread.send, reply)
                 else:
                     await send_maybe_file(message.reply, reply, mention_author=False)
                 await show_on_stream("discord", message.author.display_name, clean, reply)
-                if dcfg.get("speakTextRepliesInVoice", False):
-                    voice_mgr.speak(message.guild.voice_client, reply)
+                await voice_follow_up(message.guild, reply, dcfg.get("speakTextRepliesInVoice", False))
             return
 
     # ---------------- Slash commands ----------------
@@ -375,8 +415,9 @@ def create_bot(state, brain, broadcaster):
         prompt = f'[{interaction.user.display_name} asks via /ask]: {question}'
         conv = (f"guild:{interaction.guild_id}:{key_cid}" if interaction.guild_id
                 else f"dm:{interaction.user.id}")
+        sounds = await auto_sound_names(interaction.guild, dcfg)
         reply = await brain.ask(conv, prompt,
-                                "discord_ask", interaction.user.display_name)
+                                "discord_ask", interaction.user.display_name, sounds=sounds)
         if not reply:
             if thread:
                 await interaction.followup.send(f"Answered in {thread.mention}", ephemeral=True)
@@ -392,8 +433,7 @@ def create_bot(state, brain, broadcaster):
             await send_maybe_file(interaction.followup.send, reply)
 
         await show_on_stream("discord", interaction.user.display_name, question, reply)
-        if interaction.guild and dcfg.get("speakTextRepliesInVoice", False):
-            voice_mgr.speak(interaction.guild.voice_client, reply)
+        await voice_follow_up(interaction.guild, reply, dcfg.get("speakTextRepliesInVoice", False))
 
     @bot.tree.command(name="status", description="Show Steve's status")
     async def status_cmd(interaction: discord.Interaction):
@@ -427,8 +467,9 @@ def create_bot(state, brain, broadcaster):
             "/status — what mode/model I'm running\n"
             "/join — pull me into your voice channel to listen and talk\n"
             "/leave — I'll head out of voice\n"
+            "/soundboard [sound] — I'll play a soundboard sound in voice (blank = list them)\n"
             "/hallucination — tell me to ignore a bad transcription\n\n"
-            "Officer-only: /say, /mode, /addprompt, /reset",
+            "Officer-only: /say, /mode, /addprompt, /tts, /randomsounds, /reset",
             ephemeral=True)
 
     @bot.tree.command(name="join", description="Steve joins your voice channel and starts listening")
@@ -460,6 +501,205 @@ def create_bot(state, brain, broadcaster):
             await interaction.response.send_message("Left the voice channel.")
         else:
             await interaction.response.send_message("I'm not in a voice channel.", ephemeral=True)
+
+    # ---------------- Soundboard ----------------
+    # Steve plays sounds from the Discord soundboard in the voice channel he's
+    # in - this server's own sounds plus Discord's built-in defaults. Discord
+    # requires him to be connected, not muted/deafened/suppressed, and to have
+    # the Speak + Use Soundboard permissions there.
+
+    default_sounds = []           # Discord's built-in sounds, fetched once
+    defaults_lock = asyncio.Lock()
+    defaults_failed_at = None     # monotonic time the last fetch failed
+    DEFAULTS_RETRY_SECONDS = 300
+
+    async def available_sounds(guild):
+        """This server's playable sounds first, then Discord's defaults. The
+        defaults are fetched once (one request at a time; after a failure,
+        not again for DEFAULTS_RETRY_SECONDS)."""
+        nonlocal defaults_failed_at
+        if not default_sounds:
+            async with defaults_lock:
+                retry_ok = (defaults_failed_at is None
+                            or time.monotonic() - defaults_failed_at > DEFAULTS_RETRY_SECONDS)
+                if not default_sounds and retry_ok:
+                    try:
+                        default_sounds.extend(await bot.fetch_soundboard_default_sounds())
+                    except Exception as e:
+                        defaults_failed_at = time.monotonic()
+                        print(f"[soundboard] couldn't fetch Discord's default sounds: {e}")
+        own = [s for s in getattr(guild, "soundboard_sounds", []) if s.available] if guild else []
+        return own + default_sounds
+
+    def voice_channel_in(guild):
+        """The voice channel Steve is connected to in this server, or None."""
+        vc = guild.voice_client if guild else None
+        if vc and vc.is_connected() and isinstance(vc.channel, discord.VoiceChannel):
+            return vc.channel
+        return None
+
+    async def send_sound(channel, sound, what):
+        """Play `sound` in `channel`. Returns None, or the HTTPException
+        (Forbidden = missing permission) so /soundboard can explain it."""
+        try:
+            await channel.send_sound(sound)
+        except discord.HTTPException as e:
+            print(f"[soundboard] {what} {sound.name} failed (needs Speak + Use Soundboard, "
+                  f"and Steve not muted/deafened): {e}")
+            return e
+        print(f"[soundboard] {what}: {sound.name} in {channel.name}")
+        return None
+
+    # automatic sounds: while Steve is in voice, the AI gets the sound names
+    # and may tag a spot in its reply with [sound: NAME] (see ai.sound_note) -
+    # he then plays it. discord.autoSoundboard turns this off; at most one
+    # automatic sound per server every discord.soundboardCooldownSeconds.
+    auto_sound_at = {}   # guild id -> monotonic time of the last automatic sound
+
+    async def auto_sound_names(guild, dcfg=None):
+        """Sound names the AI may pick for a reply in this server, or None
+        (auto sounds off, Steve not in voice there, or still cooling down)."""
+        if dcfg is None:
+            dcfg = load_config().get("discord", {})
+        if not dcfg.get("autoSoundboard", True) or voice_channel_in(guild) is None:
+            return None
+        cooldown = float(dcfg.get("soundboardCooldownSeconds", 30))
+        last = auto_sound_at.get(guild.id)
+        if last is not None and time.monotonic() - last < cooldown:
+            return None
+        return [s.name for s in await available_sounds(guild)] or None
+
+    async def play_auto_sound(guild, name):
+        """Play the sound the AI picked (by exact name) in Steve's voice channel."""
+        channel = voice_channel_in(guild)
+        if not name or channel is None:
+            return
+        picked = match_sound(await available_sounds(guild), name, fuzzy=False)
+        if picked is None:
+            print(f"[soundboard] AI picked unknown sound {name!r} - skipped")
+            return
+        auto_sound_at[guild.id] = time.monotonic()
+        await send_sound(channel, picked, "auto-played")
+
+    async def voice_follow_up(guild, reply, speak_aloud):
+        """After a text reply: read it out in voice if configured - its sound
+        then plays at its spot in the speech - or else play the sound now,
+        as the reply appears in chat."""
+        if speak_aloud and guild is not None and guild.voice_client:
+            voice_mgr.speak(guild.voice_client, reply)
+        else:
+            await play_auto_sound(guild, getattr(reply, "sound", None))
+
+    # random sounds: with discord.randomSoundboard on, Steve plays a random
+    # soundboard sound every discord.randomSoundIntervalMinutes while he's in
+    # voice with people. The first one comes one interval after he joins (or
+    # after it's turned on); it waits while he's talking or the channel is
+    # empty. Settings are read every tick, so changes apply right away.
+    RANDOM_SOUND_TICK = 15        # seconds between checks
+    MIN_RANDOM_INTERVAL = 0.5     # minutes - no faster than this
+    random_sound_due = {}         # guild id -> monotonic time the next random sound is due
+
+    def random_sound_interval(dcfg):
+        try:
+            minutes = float(dcfg.get("randomSoundIntervalMinutes", 10))
+        except (TypeError, ValueError):
+            minutes = 10.0
+        return max(MIN_RANDOM_INTERVAL, minutes) * 60
+
+    async def random_sound_tick(guilds=None, now=None):
+        """One check of every server: play a random sound where one is due."""
+        dcfg = load_config().get("discord", {})
+        if not dcfg.get("randomSoundboard", False):
+            random_sound_due.clear()                      # start fresh when turned on
+            return
+        interval = random_sound_interval(dcfg)
+        now = time.monotonic() if now is None else now
+        for guild in (bot.guilds if guilds is None else guilds):
+            channel = voice_channel_in(guild)
+            if channel is None:
+                random_sound_due.pop(guild.id, None)      # start fresh when he's back
+                continue
+            due = random_sound_due.get(guild.id)
+            if due is None or due > now + interval:       # just joined / interval shortened
+                random_sound_due[guild.id] = now + interval
+                continue
+            if now < due or voice_mgr.speaking or not any(not m.bot for m in channel.members):
+                continue                                  # not yet / try again next tick
+            sounds = await available_sounds(guild)
+            if sounds:
+                random_sound_due[guild.id] = now + interval
+                await send_sound(channel, random.choice(sounds), "random sound")
+
+    @tasks.loop(seconds=RANDOM_SOUND_TICK)
+    async def random_sound_loop():
+        try:
+            await random_sound_tick()
+        except Exception as e:      # an exception would stop the loop for good
+            print(f"[soundboard] random sound check failed: {e}")
+
+    # test seams (the real wiring is the voice_mgr hooks below)
+    bot.random_sound_tick = random_sound_tick
+    bot.auto_sound_names = auto_sound_names
+    bot.play_auto_sound = play_auto_sound
+    voice_mgr.sound_names = auto_sound_names
+    voice_mgr.play_sound = play_auto_sound
+
+    @bot.tree.command(name="soundboard",
+                      description="Steve plays a soundboard sound in his voice channel (blank = list them)")
+    @app_commands.describe(sound="Which sound to play — leave blank to see them all")
+    @app_commands.guild_only()
+    async def soundboard_cmd(interaction: discord.Interaction, sound: str = ""):
+        guild = interaction.guild
+        sounds = await available_sounds(guild)
+
+        if not sound.strip():
+            if not sounds:
+                await interaction.response.send_message("No soundboard sounds available.", ephemeral=True)
+                return
+            own = [sound_label(s) for s in sounds if isinstance(s, discord.SoundboardSound)]
+            defaults = [sound_label(s) for s in sounds if not isinstance(s, discord.SoundboardSound)]
+            parts = []
+            if own:
+                parts.append("**This server:** " + ", ".join(own))
+            if defaults:
+                parts.append("**Discord defaults:** " + ", ".join(defaults))
+            text = "\n".join(parts) + "\n\nPlay one with `/soundboard <sound>`."
+            await interaction.response.send_message(text[:DISCORD_SAFE_LEN], ephemeral=True)
+            return
+
+        channel = voice_channel_in(guild)
+        if channel is None:
+            await interaction.response.send_message(
+                "I'm not in a voice channel — use `/join` first.", ephemeral=True)
+            return
+        user_voice = getattr(interaction.user, "voice", None)
+        if user_voice is None or user_voice.channel is None or user_voice.channel.id != channel.id:
+            await interaction.response.send_message(
+                f"Join me in **{channel.name}** to use the soundboard.", ephemeral=True)
+            return
+
+        picked = match_sound(sounds, sound)
+        if picked is None:
+            await interaction.response.send_message(
+                f'No sound called "{sound}". Use `/soundboard` with no sound to see the list.',
+                ephemeral=True)
+            return
+        err = await send_sound(channel, picked, f"{interaction.user.display_name} played")
+        if isinstance(err, discord.Forbidden):
+            msg = ("I'm not allowed to use the soundboard here — I need the **Speak** and "
+                   "**Use Soundboard** permissions in this channel.")
+        elif err is not None:
+            msg = "Couldn't play that — I can't be muted or deafened in the channel when I use the soundboard."
+        else:
+            msg = f"🔊 Played **{sound_label(picked)}**"
+        await interaction.response.send_message(msg, ephemeral=True)
+
+    @soundboard_cmd.autocomplete("sound")
+    async def soundboard_autocomplete(interaction: discord.Interaction, current: str):
+        current = current.lower()
+        sounds = await available_sounds(interaction.guild)
+        return [app_commands.Choice(name=sound_label(s)[:100], value=str(s.id))
+                for s in sounds if current in s.name.lower()][:25]
 
     @bot.tree.command(name="hallucination",
                       description="Mark the last thing Steve heard from you (or a phrase) as noise to ignore")
@@ -566,6 +806,47 @@ def create_bot(state, brain, broadcaster):
         current = current.lower()
         return [app_commands.Choice(name=n, value=n)
                 for n in sorted(_profile_names()) if current in n][:25]
+
+    @bot.tree.command(name="randomsounds",
+                      description="(officer) Turn random sound effects in voice on/off and set how often")
+    @app_commands.describe(enabled="Play a random soundboard sound every so often while in voice",
+                           minutes="How often, in minutes (leave blank to keep the current interval)")
+    async def randomsounds_cmd(interaction: discord.Interaction, enabled: bool,
+                               minutes: app_commands.Range[float, 0.5, 1440.0] = None):
+        if not officer_only(interaction):
+            await interaction.response.send_message("Officers only.", ephemeral=True)
+            return
+
+        def change(cfg):
+            d = cfg.setdefault("discord", {})
+            d["randomSoundboard"] = enabled
+            if minutes is not None:
+                d["randomSoundIntervalMinutes"] = minutes
+        update_config(change)
+        every = random_sound_interval(load_config().get("discord", {})) / 60
+        every_txt = f"{every:g} minute" + ("" if every == 1 else "s")
+        if enabled:
+            msg = f"Random sound effects **on** — one every {every_txt} while I'm in voice."
+        else:
+            msg = f"Random sound effects **off** (interval stays {every_txt})."
+        await interaction.response.send_message(msg, ephemeral=True)
+
+    @bot.tree.command(name="tts", description="(officer) Switch Steve's speaking voice")
+    @app_commands.describe(voice="better = Piper neural voice (local, downloads once), basic = the old robotic one")
+    @app_commands.choices(voice=[
+        app_commands.Choice(name="better (Piper neural voice, the default)", value="piper"),
+        app_commands.Choice(name="basic (old robotic voice)", value="basic"),
+    ])
+    async def tts_cmd(interaction: discord.Interaction, voice: app_commands.Choice[str]):
+        if not officer_only(interaction):
+            await interaction.response.send_message("Officers only.", ephemeral=True)
+            return
+        update_config(lambda c: c.setdefault("voice", {}).update(ttsEngine=voice.value))
+        note = ""
+        if voice.value == "piper":
+            voice_mgr.warm_up_tts()
+            note = " The first time it downloads the voice (~60 MB), so give it a moment."
+        await interaction.response.send_message(f"Voice set to **{voice.name}**.{note}", ephemeral=True)
 
     @bot.tree.command(name="reset", description="(officer) Clear Steve's conversation memory")
     @app_commands.describe(scope="Which memory to clear (default: everything)")

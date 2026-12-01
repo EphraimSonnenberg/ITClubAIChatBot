@@ -38,6 +38,9 @@
     "energyThreshold": 200,
     "pauseThreshold": 1.5,
     "ttsRate": 1.0,
+    "ttsEngine": "piper",
+    "piperVoice": "en_US-kusal-medium",
+    "piperVoiceDir": "./piper-voices",
     "requireWakeWord": true
   },
   "discord": {
@@ -49,6 +52,10 @@
     "chatChannelIds": [],
     "alwaysRespondSystemPrompt": "You are Steve, hanging out in the IT Club's always-on chat channel. Be funny, playful, and a little sarcastic - crack jokes, riff on what people say, and keep the vibe light. You still know your hardware/software/code/networking stuff and can help for real when someone actually needs it, just don't be stiff about it. Keep replies short and casual, plain conversational text only, no markdown.",
     "speakTextRepliesInVoice": false,
+    "autoSoundboard": true,
+    "soundboardCooldownSeconds": 30,
+    "randomSoundboard": false,
+    "randomSoundIntervalMinutes": 10,
     "respondToName": true,
     "replyToAllDMs": true,
     "replyCooldownSeconds": 8,

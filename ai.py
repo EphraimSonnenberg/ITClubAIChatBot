@@ -163,6 +163,60 @@ TOOL_NOTE = (
     "mention where the information came from. Don't use them for things you already know "
     "well or for casual chat.")
 
+# soundboard: while Steve is in a voice channel the AI may end a reply with
+# [sound: NAME] to play a Discord soundboard sound; the tag never reaches
+# chat, TTS or memory
+SOUND_TAG_RE = re.compile(r"\s*\[\s*sound\s*:\s*([^\]\n]{1,80}?)\s*\]", re.I)
+
+
+SOUND_MARK = "\ue000"   # private-use char: holds the tag's spot while the reply is cleaned up
+
+
+class Reply(str):
+    """A reply's text, plus the soundboard sound the AI picked (or None) and
+    where in the text it goes (`sound_at`: a character index - Steve speaks
+    up to there, plays the sound, then says the rest; None = after it all)."""
+    sound = None
+    sound_at = None
+
+
+def mark_sound_tag(reply):
+    """Take the [sound: NAME] tags out of a reply. Returns (text, the first
+    sound's name or None). A first tag in the middle of the text is left as
+    SOUND_MARK so its spot survives the clean-up; one at the very end isn't
+    marked (the sound simply plays after the reply). Later tags are dropped."""
+    m = SOUND_TAG_RE.search(reply)
+    if not m:
+        return reply, None
+    rest = SOUND_TAG_RE.sub("", reply[m.end():])
+    if not rest.strip():
+        return reply[:m.start()], m.group(1)
+    return reply[:m.start()] + SOUND_MARK + " " + rest.lstrip(), m.group(1)
+
+
+def unmark_sound(text):
+    """Remove SOUND_MARK from cleaned-up text. Returns (stripped text, the
+    mark's index in it or None if there was none)."""
+    i = text.find(SOUND_MARK)
+    clean = text.replace(SOUND_MARK, "").strip()
+    if i < 0:
+        return clean, None
+    at = len(text[:i].strip())     # only one mark is ever placed
+    return clean, (None if at >= len(clean) else at)
+
+
+def sound_note(names):
+    """System-prompt note listing the soundboard sounds the AI may play."""
+    return ("\n\nYou're connected to a Discord voice channel and can play ONE soundboard sound "
+            "with your reply when it really fits the moment - a joke landing, good news, a fail, "
+            "a celebration, a dramatic reveal. Most replies should have no sound; don't play one "
+            "just because you can. To play one, write [sound: NAME] where it should play, using a "
+            "name exactly as written in this list: " + ", ".join(names) + ". Usually that's the "
+            "very end of your reply (after the punchline); put it earlier only when the timing "
+            "matters, e.g. a drumroll right before a reveal. Never mention the tag or the "
+            "soundboard itself.")
+
+
 HISTORY_PATH = BASE / "chat_history.jsonl"
 _log_lock = threading.Lock()
 
@@ -358,16 +412,19 @@ class Brain:
                 return fun_prompt
         return self.state.system_prompt(cfg)
 
-    async def ask(self, key, prompt, source="", user=""):
+    async def ask(self, key, prompt, source="", user="", sounds=None):
         """Query the AI. Returns the reply text, or None on failure. Every
         attempt is logged (even failures) so chat_history.jsonl is a
         complete record, tagged with the conversation key (e.g. "guild:123",
-        "dm:456") so the admin UI can show which channel/DM it came from."""
-        reply = await asyncio.to_thread(self._ask_sync, key, prompt)
+        "dm:456") so the admin UI can show which channel/DM it came from.
+
+        `sounds`: soundboard sound names the AI may pick from (Steve is in
+        voice); the returned Reply's .sound is the one it picked, or None."""
+        reply = await asyncio.to_thread(self._ask_sync, key, prompt, sounds)
         log_chat(key, source, user, prompt, reply or "(no reply - AI unreachable)")
         return reply
 
-    def _ask_sync(self, key, prompt):
+    def _ask_sync(self, key, prompt, sounds=None):
         cfg = load_config()
         ai_cfg = cfg.get("ai", {})
         system_prompt = self.system_prompt_for(key, cfg)
@@ -378,6 +435,8 @@ class Brain:
             system_prompt += ("\n\nWhat you remember from earlier in this conversation "
                               f"(your own notes):\n{summary}")
         system_prompt = f"{system_prompt}\n\nToday's date is {datetime.now():%A, %B %d, %Y}."
+        if sounds:
+            system_prompt += sound_note(sounds)
 
         from web import tools_enabled
         use_tools = tools_enabled()
@@ -406,11 +465,18 @@ class Brain:
                 return None
         if not reply:
             return None
+        reply, sound = mark_sound_tag(reply)
         # strip "[... says]:" prefixes the model sometimes echoes back
         reply = re.sub(r"^\[.*?\]:\s*", "", reply.strip()).strip()
         if ai_cfg.get("stripOffers", True):
             reply = strip_offers(reply)
+        reply, sound_at = unmark_sound(reply)
+        if not reply:
+            return None
         self._remember(key, prompt, reply, ai_cfg)
+        reply = Reply(reply)
+        if sounds and sound:
+            reply.sound, reply.sound_at = sound, sound_at
         return reply
 
     # ---------------- Claude ----------------
