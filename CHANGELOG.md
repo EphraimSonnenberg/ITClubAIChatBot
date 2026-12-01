@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.4.0](https://github.com/coolguy1333/ITClubAIChatBot/compare/v1.3.3...v1.4.0) (2026-12-01)
+
+
+### Features
+
+* soundboard sounds, random sound effects and a better Piper voice ([5b0d83c](https://github.com/coolguy1333/ITClubAIChatBot/commit/5b0d83c9f8629d00a59751c41891e63d365b0dc9))
+* soundboard sounds, random sound effects and a better Piper voice ([4f2d17d](https://github.com/coolguy1333/ITClubAIChatBot/commit/4f2d17de51028e265fe8e0127737dff52610b67a))
+
 ## [1.3.3](https://github.com/coolguy1333/ITClubAIChatBot/compare/v1.3.2...v1.3.3) (2026-11-30)
 
 
