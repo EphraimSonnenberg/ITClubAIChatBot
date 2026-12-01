@@ -356,7 +356,8 @@
     <div class="checkline"><input type="checkbox" id="voice_betterVoice"><label for="voice_betterVoice">Better voice <span class="hint">(on by default: Piper neural TTS, runs locally — downloads the voice once, ~60 MB; untick for the old basic robotic voice)</span></label></div>
     <label>Better voice name <span class="hint">(e.g. en_US-kusal-medium, en_US-ryan-high, en_GB-alan-medium — hear them at rhasspy.github.io/piper-samples)</span></label>
     <input type="text" id="voice_piperVoice">
-    <label>Vosk speech model path <span class="hint">(folder name relative to the Steve install, e.g. ./vosk-model-en-us-0.42-gigaspeech — restart Steve after changing)</span></label>
+    <div class="checkline"><input type="checkbox" id="voice_betterHearing"><label for="voice_betterHearing">Better speech recognition <span class="hint">(on by default: NVIDIA Parakeet, runs locally — much better with accents and cheap mics; downloads ~670 MB once; untick for the old Vosk model)</span></label></div>
+    <label>Vosk speech model path <span class="hint">(the old recognizer, also used if Parakeet can't load — folder name relative to the Steve install, e.g. ./vosk-model-en-us-0.42-gigaspeech — restart Steve after changing)</span></label>
     <input type="text" id="voice_voskModelPath">
     <div class="row">
       <div>
@@ -551,6 +552,7 @@ async function loadConfig() {
   set('voice_energyThreshold', v.energyThreshold ?? 200);
   set('voice_pauseThreshold', v.pauseThreshold ?? 1.5);
   set('voice_ttsRate', v.ttsRate ?? 1.0);
+  setChecked('voice_betterHearing', String(v.sttEngine || 'parakeet').toLowerCase() === 'parakeet');
   setChecked('voice_betterVoice', String(v.ttsEngine || 'piper').toLowerCase() === 'piper');
   set('voice_piperVoice', v.piperVoice || 'en_US-kusal-medium');
 
@@ -663,6 +665,7 @@ async function saveConfig() {
     voice: {
       requireWakeWord: checked('voice_requireWakeWord'),
       voskModelPath: val('voice_voskModelPath'),
+      sttEngine: checked('voice_betterHearing') ? 'parakeet' : 'vosk',
       energyThreshold: parseFloat(val('voice_energyThreshold')) || 200,
       pauseThreshold: parseFloat(val('voice_pauseThreshold')) || 1.5,
       ttsRate: parseFloat(val('voice_ttsRate')) || 1.0,

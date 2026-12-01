@@ -34,6 +34,8 @@
     "toolMaxChars": 6000
   },
   "voice": {
+    "sttEngine": "parakeet",
+    "parakeetModel": "nemo-parakeet-tdt-0.6b-v3",
     "voskModelPath": "./vosk-model-en-us-0.42-gigaspeech",
     "energyThreshold": 200,
     "pauseThreshold": 1.5,

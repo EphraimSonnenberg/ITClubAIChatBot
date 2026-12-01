@@ -59,7 +59,10 @@ class ReconnectLoop(unittest.IsolatedAsyncioTestCase):
         self.guild = NS(id=GANG, name="The Gang")
         self.connects = []
         for p in (mock.patch.object(voice, "TranscriptionSink"),
-                  mock.patch.object(voice.asyncio, "sleep", _fast_sleep)):
+                  mock.patch.object(voice.asyncio, "sleep", _fast_sleep),
+                  # don't download/load the real voice and speech models
+                  mock.patch.object(self.vm, "warm_up_tts"),
+                  mock.patch.object(self.vm, "warm_up_stt")):
             p.start()
             self.addCleanup(p.stop)
 

@@ -4,7 +4,7 @@
 - In server channels it answers @mentions / its name, always attributing the
   reply to whoever actually sent the message.
 - /join pulls Steve into a voice channel: he transcribes everyone with
-  Vosk (local) and talks back with TTS.
+  Parakeet (local; Vosk if set to) and talks back with TTS.
 - /soundboard plays this server's (or Discord's default) soundboard sounds
   in the voice channel Steve is in - and while he's in voice, the AI can pick
   a fitting sound on its own to go with a reply (discord.autoSoundboard).

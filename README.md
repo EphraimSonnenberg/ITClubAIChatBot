@@ -21,7 +21,9 @@ A single-process Discord bot that acts as an AI assistant for the IT Club.
   screen in the club room). Nothing here is Discord-specific; it's just an
   optional viewer.
 - **Voice calls** — `/join` while you're in a voice channel and Steve hops in,
-  transcribes everyone locally with Vosk (no cloud STT), and only replies
+  transcribes everyone locally (no cloud STT) with NVIDIA's Parakeet model
+  by default — good with accents and cheap mics — or the older Vosk model
+  (`voice.sttEngine = "vosk"`), and only replies
   when someone actually says "steve" or "hey steve" (`voice.requireWakeWord`)
   — otherwise he just listens quietly. Replies through the AI and speaks
   back with TTS — the natural-sounding local Piper neural voice by default,
@@ -249,7 +251,7 @@ python -m unittest discover -s tests
 gui.py           # tkinter control panel (start/stop, log, chat, say)
 run.py           # launcher — starts everything in one process
 discord_bot.py   # Discord bot (DMs, channel chat, slash commands)
-voice.py         # voice-call capture + Vosk transcription + TTS replies
+voice.py         # voice-call capture + Parakeet/Vosk transcription + TTS replies
 ai.py            # Ollama/Claude brain with per-conversation history
 widget_server.py # WebSocket + HTTP bridge for the live display + admin UI
 widget.html       # optional browser display (speech bubble + browser TTS)

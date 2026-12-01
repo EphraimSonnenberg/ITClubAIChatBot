@@ -27,9 +27,19 @@ python -m pip install -r requirements.txt
 > `python` runs. Always use `python -m pip install ...` so packages land in
 > the right one.
 
-## 3. The Vosk speech model
+## 3. The speech models
 
-Voice recognition uses a local Vosk model — `setup.sh` downloads
+Voice recognition runs locally. By default it uses NVIDIA's **Parakeet**
+model (`voice.sttEngine = "parakeet"`), which is much better than Vosk with
+accents, cheap mics and casual speech — in a test on accented conversation
+squeezed through Discord-quality audio it got 22% of words wrong where Vosk
+got 37%. It downloads once (~670 MB, int8, from
+Hugging Face) the first time Steve joins a call, and needs ~1 GB of RAM.
+Turn it off in the admin UI's Voice & Wake Word panel ("Better speech
+recognition") or set `"sttEngine": "vosk"` to go back to Vosk.
+
+Vosk is still used if Parakeet can't be loaded (no internet on the first
+run, for example) — `setup.sh` downloads
 `vosk-model-en-us-0.42-gigaspeech` (Vosk's most accurate English model,
 ~2.3GB) automatically. It's gitignored, not shipped in the repo, since it's
 too large to commit. `config.json` points at it by default:

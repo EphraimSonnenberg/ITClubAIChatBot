@@ -7,7 +7,8 @@ psutil>=5.9.0     # CPU/RAM stats for the admin UI (GPU/VRAM uses nvidia-smi if 
 # Voice (/join): capture, transcription, TTS
 discord-ext-voice-recv>=0.0.1b0
 PyNaCl>=1.5.0
-vosk
+onnx-asr[cpu,hub]>=0.12   # the better speech recognition (voice.sttEngine = "parakeet", the default)
+vosk   # the old speech recognition, and the fallback
 numpy>=1.24.0
 scipy>=1.11.0
 pyttsx3>=2.90
