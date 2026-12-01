@@ -287,6 +287,26 @@ class SoundCue:
         self.pause = pause      # seconds to let it play before the next speech
 
 
+class ClipCue:
+    """A downloaded sound clip (a MyInstants sound) that Steve plays through
+    his own voice connection, waiting its turn in the TTS queue."""
+
+    def __init__(self, path):
+        self.path = path
+
+
+def clip_options(dcfg):
+    """ffmpeg output options for a sound clip: cut it short and turn it down
+    (meme sounds are often long or very loud)."""
+    def num(key, default, low, high):
+        try:
+            return min(high, max(low, float(dcfg.get(key, default))))
+        except (TypeError, ValueError):
+            return default
+    return (f"-t {num('myInstantsMaxSeconds', 10, 1, 60):g} "
+            f"-af volume={num('myInstantsVolume', 0.5, 0.05, 2):g}")
+
+
 class VoiceManager:
     """One per bot: vosk model, TTS queue, hallucination list, join/leave."""
 
@@ -506,19 +526,33 @@ class VoiceManager:
         if after:
             self._tts_queue.put((after, vc))
 
+    def queue_clip(self, vc, path):
+        """Queue a sound clip to play through Steve's voice connection after
+        anything he's already saying."""
+        if vc and vc.is_connected():
+            self._tts_queue.put((ClipCue(path), vc))
+
     def _play_cue(self, cue, vc):
         """Play a queued soundboard sound (from the TTS thread), then give it
-        a moment to be heard if Steve has more to say."""
+        a moment to be heard if Steve has more to say. A MyInstants pick
+        comes back from play_sound as a downloaded file, which plays right
+        here - its own length is the wait."""
         if not self.loop or not vc.is_connected():
             return
         fut = asyncio.run_coroutine_threadsafe(self.play_sound(vc.guild, cue.name), self.loop)
         try:
-            fut.result(timeout=10)
+            clip = fut.result(timeout=20)
         except Exception as e:
             print(f"[soundboard] couldn't play {cue.name!r}: {e}")
             return
-        if cue.pause:
+        if isinstance(clip, str):
+            self._play_clip(clip, vc)
+        elif cue.pause:
             time.sleep(cue.pause)
+
+    def _play_clip(self, path, vc):
+        dcfg = load_config().get("discord", {})
+        self._play_file(path, vc, options=clip_options(dcfg))
 
     def _schedule_status(self, channel, status):
         """Fire-and-forget channel status update from a non-async thread."""
@@ -531,6 +565,8 @@ class VoiceManager:
             try:
                 if isinstance(text, SoundCue):
                     self._play_cue(text, vc)
+                elif isinstance(text, ClipCue):
+                    self._play_clip(text.path, vc)
                 else:
                     self._render_and_play(text, vc)
             except Exception as e:
@@ -688,24 +724,33 @@ class VoiceManager:
         return self._synthesize_basic(text, vcfg, retry=False) if retry else None
 
     def _render_and_play(self, text, vc):
-        ffmpeg = shutil.which("ffmpeg")
-        if not ffmpeg:
+        if not shutil.which("ffmpeg"):
             print("[voice] ffmpeg not found - cannot speak")
             return
         tmp = self._synthesize(text)
         if tmp is None:
             print("[voice] TTS failed twice in a row - giving up on this reply")
             return
+        try:
+            self._play_file(tmp, vc)
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+    def _play_file(self, path, vc, options=None):
+        """Play an audio file into the voice channel (from the TTS thread)
+        and wait for it to finish."""
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            print("[voice] ffmpeg not found - cannot play audio")
+            return
         if not vc.is_connected():
-            os.unlink(tmp)
             return
         self.speaking = True
         self._schedule_status(vc.channel, "🗣️ Steve is speaking...")
         done = threading.Event()
-        vc.play(discord.FFmpegPCMAudio(tmp, executable=ffmpeg),
+        vc.play(discord.FFmpegPCMAudio(str(path), executable=ffmpeg, options=options),
                 after=lambda err: done.set())
         done.wait(timeout=120)
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass

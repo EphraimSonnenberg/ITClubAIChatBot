@@ -28,6 +28,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 
+from myinstants import PREFIX as MYINSTANTS   # in a sounds list: any MyInstants sound
 from state import BASE, channel_ids, key_parts, load_config, server_prompt
 
 DEFAULT_CLAUDE_MODEL = "claude-haiku-4-5-20251001"
@@ -206,12 +207,23 @@ def unmark_sound(text):
 
 
 def sound_note(names):
-    """System-prompt note listing the soundboard sounds the AI may play."""
+    """System-prompt note listing the soundboard sounds the AI may play. A
+    MYINSTANTS entry in `names` also offers any sound on MyInstants."""
+    board = [n for n in names if n != MYINSTANTS]
+    how = []
+    if board:
+        how.append("write [sound: NAME] where it should play, using a name exactly as written "
+                   "in this list: " + ", ".join(board) + ".")
+    if MYINSTANTS in names:
+        how.append(("You can also play any sound from MyInstants with [sound: myinstants: SEARCH WORDS]"
+                    if board else
+                    "write [sound: myinstants: SEARCH WORDS] to play any sound from MyInstants")
+                   + ", e.g. [sound: myinstants: vine boom] or [sound: myinstants: sad violin] - "
+                   "short, well-known meme sound names work best.")
     return ("\n\nYou're connected to a Discord voice channel and can play ONE soundboard sound "
             "with your reply when it really fits the moment - a joke landing, good news, a fail, "
             "a celebration, a dramatic reveal. Most replies should have no sound; don't play one "
-            "just because you can. To play one, write [sound: NAME] where it should play, using a "
-            "name exactly as written in this list: " + ", ".join(names) + ". Usually that's the "
+            "just because you can. To play one, " + " ".join(how) + " Usually the tag goes at the "
             "very end of your reply (after the punchline); put it earlier only when the timing "
             "matters, e.g. a drumroll right before a reveal. Never mention the tag or the "
             "soundboard itself.")

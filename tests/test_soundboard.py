@@ -204,7 +204,7 @@ class AutoPlay(unittest.TestCase):
 
     def test_offers_server_and_default_sounds_when_in_voice(self):
         bot, guild, _ = self.make()
-        self.assertEqual(self.run_(bot.auto_sound_names(guild)), ["airhorn", "cricket"])
+        self.assertEqual(self.run_(bot.auto_sound_names(guild)), ["airhorn", "cricket", "myinstants:"])
 
     def test_nothing_offered_when_not_in_voice_or_turned_off(self):
         bot, guild, _ = self.make(in_voice=False)
@@ -229,7 +229,7 @@ class AutoPlay(unittest.TestCase):
         bot, guild, _ = self.make()
         bot.fetch_soundboard_default_sounds = mock.AsyncMock(side_effect=OSError("offline"))
         for _ in range(3):
-            self.assertEqual(self.run_(bot.auto_sound_names(guild)), ["airhorn"])
+            self.assertEqual(self.run_(bot.auto_sound_names(guild)), ["airhorn", "myinstants:"])
         bot.fetch_soundboard_default_sounds.assert_awaited_once()
 
 

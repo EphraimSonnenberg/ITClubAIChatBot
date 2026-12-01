@@ -18,6 +18,7 @@ venv/
 vosk-model-en-us-*/
 # Piper voices for the better TTS voice (downloaded on first use)
 piper-voices/
+myinstants-cache/
 
 # gui.py remembers the admin token here
 gui_token.txt

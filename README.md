@@ -39,6 +39,14 @@ A single-process Discord bot that acts as an AI assistant for the IT Club.
   Turn on `discord.randomSoundboard` (admin UI, or `/randomsounds on`) and
   he also plays a random sound every `discord.randomSoundIntervalMinutes`
   (default 10) while he's in voice with people.
+  **MyInstants:** `/myinstants <sound>` plays any sound from
+  [myinstants.com](https://www.myinstants.com) (type to search), and the AI
+  can pick those for its replies too, just like soundboard sounds. They play
+  through Steve's own voice connection (not Discord's soundboard), so they
+  need ffmpeg but no extra permissions; clips are cut to
+  `discord.myInstantsMaxSeconds` (default 10) at `discord.myInstantsVolume`
+  (default 0.5) and cached in `myinstants-cache/`. Turn off with
+  `discord.myInstants`.
   Auto-reconnects if the connection drops, and auto-leaves once every human
   has left the channel.
 - **System-prompt modes** — define as many modes as you like (a relaxed
@@ -226,6 +234,7 @@ python -m unittest discover -s tests
 | `/status` | everyone | Mode, AI provider, voice status |
 | `/join` / `/leave` | everyone | Steve joins/leaves your voice channel |
 | `/soundboard [sound]` | everyone (in Steve's voice channel) | Steve plays a soundboard sound; blank lists them. Needs the **Speak** + **Use Soundboard** permissions (and **Use External Sounds** for other servers' sounds) |
+| `/myinstants <sound>` | everyone (in Steve's voice channel) | Steve plays a sound from myinstants.com (type to search) through his own voice |
 | `/hallucination [phrase]` | everyone | Teach Steve to ignore a noise phrase |
 | `/say <text>` | officer | Steve posts it on the live display |
 | `/mode <name>` | officer | Switch to any defined system-prompt mode |
