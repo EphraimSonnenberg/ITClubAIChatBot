@@ -316,11 +316,21 @@
       <div class="checkline"><input type="checkbox" id="discord_respondToName"><label for="discord_respondToName">Respond when "steve" is said</label></div>
       <div class="checkline"><input type="checkbox" id="discord_replyToAllDMs"><label for="discord_replyToAllDMs">Reply to DMs from anyone <span class="hint">(off = only the officer's DMs)</span></label></div>
       <div class="checkline"><input type="checkbox" id="discord_speakTextRepliesInVoice"><label for="discord_speakTextRepliesInVoice">Speak text-channel replies aloud in voice <span class="hint">(off = voice only speaks actual voice-call replies)</span></label></div>
+      <div class="checkline"><input type="checkbox" id="discord_autoSoundboard"><label for="discord_autoSoundboard">Let Steve play soundboard sounds on his own <span class="hint">(while he's in voice, when a sound fits his reply)</span></label></div>
+      <div class="checkline"><input type="checkbox" id="discord_randomSoundboard"><label for="discord_randomSoundboard">Play a random sound effect every so often <span class="hint">(while he's in voice with people — set how often below)</span></label></div>
     </div>
     <div class="row">
       <div>
         <label>Reply cooldown (seconds)</label>
         <input type="number" id="discord_replyCooldownSeconds">
+      </div>
+      <div>
+        <label>Soundboard cooldown (seconds)</label>
+        <input type="number" id="discord_soundboardCooldownSeconds">
+      </div>
+      <div>
+        <label>Random sound interval (minutes)</label>
+        <input type="number" step="0.5" min="0.5" id="discord_randomSoundIntervalMinutes">
       </div>
     </div>
     <div class="save-row">
@@ -334,6 +344,9 @@
     <div class="modal-title">Voice & Wake Word</div>
     <div class="modal-desc">Tuning for the /join voice-call listener.</div>
     <div class="checkline"><input type="checkbox" id="voice_requireWakeWord"><label for="voice_requireWakeWord">Only reply when "steve" / "hey steve" is said</label></div>
+    <div class="checkline"><input type="checkbox" id="voice_betterVoice"><label for="voice_betterVoice">Better voice <span class="hint">(on by default: Piper neural TTS, runs locally — downloads the voice once, ~60 MB; untick for the old basic robotic voice)</span></label></div>
+    <label>Better voice name <span class="hint">(e.g. en_US-kusal-medium, en_US-ryan-high, en_GB-alan-medium — hear them at rhasspy.github.io/piper-samples)</span></label>
+    <input type="text" id="voice_piperVoice">
     <label>Vosk speech model path <span class="hint">(folder name relative to the Steve install, e.g. ./vosk-model-en-us-0.42-gigaspeech — restart Steve after changing)</span></label>
     <input type="text" id="voice_voskModelPath">
     <div class="row">
@@ -516,12 +529,18 @@ async function loadConfig() {
   setChecked('discord_replyToAllDMs', d.replyToAllDMs !== false);
   setChecked('discord_speakTextRepliesInVoice', d.speakTextRepliesInVoice);
   set('discord_replyCooldownSeconds', d.replyCooldownSeconds ?? 8);
+  setChecked('discord_autoSoundboard', d.autoSoundboard ?? true);
+  set('discord_soundboardCooldownSeconds', d.soundboardCooldownSeconds ?? 30);
+  setChecked('discord_randomSoundboard', d.randomSoundboard);
+  set('discord_randomSoundIntervalMinutes', d.randomSoundIntervalMinutes ?? 10);
 
   setChecked('voice_requireWakeWord', v.requireWakeWord !== false);
   set('voice_voskModelPath', v.voskModelPath || '');
   set('voice_energyThreshold', v.energyThreshold ?? 200);
   set('voice_pauseThreshold', v.pauseThreshold ?? 1.5);
   set('voice_ttsRate', v.ttsRate ?? 1.0);
+  setChecked('voice_betterVoice', String(v.ttsEngine || 'piper').toLowerCase() === 'piper');
+  set('voice_piperVoice', v.piperVoice || 'en_US-kusal-medium');
 
   setChecked('web_enabled', web.enabled !== false);
   set('web_maxChars', web.maxChars ?? 2000);
@@ -621,6 +640,10 @@ async function saveConfig() {
       replyToAllDMs: checked('discord_replyToAllDMs'),
       speakTextRepliesInVoice: checked('discord_speakTextRepliesInVoice'),
       replyCooldownSeconds: parseInt(val('discord_replyCooldownSeconds')) || 8,
+      autoSoundboard: checked('discord_autoSoundboard'),
+      soundboardCooldownSeconds: (n => Number.isNaN(n) ? 30 : Math.max(0, n))(parseInt(val('discord_soundboardCooldownSeconds'))),
+      randomSoundboard: checked('discord_randomSoundboard'),
+      randomSoundIntervalMinutes: (n => Number.isNaN(n) ? 10 : Math.max(0.5, n))(parseFloat(val('discord_randomSoundIntervalMinutes'))),
     },
     voice: {
       requireWakeWord: checked('voice_requireWakeWord'),
@@ -628,6 +651,8 @@ async function saveConfig() {
       energyThreshold: parseFloat(val('voice_energyThreshold')) || 200,
       pauseThreshold: parseFloat(val('voice_pauseThreshold')) || 1.5,
       ttsRate: parseFloat(val('voice_ttsRate')) || 1.0,
+      ttsEngine: checked('voice_betterVoice') ? 'piper' : 'basic',
+      piperVoice: val('voice_piperVoice').trim() || 'en_US-kusal-medium',
     },
     web: {
       enabled: checked('web_enabled'),

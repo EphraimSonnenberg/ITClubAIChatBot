@@ -14,6 +14,8 @@ import shutil
 import tempfile
 import threading
 import time
+import wave
+from pathlib import Path
 
 # Wake word: only reply to utterances that actually address Steve -
 # "steve", "hey steve", "ok steve", etc. Also catches the most common
@@ -257,6 +259,34 @@ class TranscriptionSink(voice_recv.AudioSink):
         self.buffers.clear()
 
 
+# a soundboard sound in the middle of a reply: Steve waits this long after
+# starting it before he talks again (Discord doesn't say how long a sound is;
+# they're 5 seconds at most, most of the punch is in the first second or two)
+SOUND_GAP = 2.0
+
+
+# the default "better voice": Piper, a local neural TTS (voice.ttsEngine =
+# "piper", or unset). voice.ttsEngine = "basic" gets the old pyttsx3 voice.
+# Voices are downloaded once into voice.piperVoiceDir; the list is at
+# https://rhasspy.github.io/piper-samples/
+DEFAULT_PIPER_VOICE = "en_US-kusal-medium"
+PIPER_RETRY_SECONDS = 300   # after Piper fails to load, use the basic voice this long before retrying
+
+
+def install_path(path):
+    """A path from config.json: absolute as given, otherwise relative to the
+    Steve install folder."""
+    return Path(path) if os.path.isabs(path) else (BASE / path).resolve()
+
+
+class SoundCue:
+    """A soundboard sound waiting its turn in the TTS queue."""
+
+    def __init__(self, name, pause=0.0):
+        self.name = name        # the sound the AI picked
+        self.pause = pause      # seconds to let it play before the next speech
+
+
 class VoiceManager:
     """One per bot: vosk model, TTS queue, hallucination list, join/leave."""
 
@@ -270,10 +300,19 @@ class VoiceManager:
         self.targets = {}                # guild_id -> channel Steve should be in
         self._loops = {}                 # guild_id -> its one reconnect task
         self.last_transcription = {}     # display name -> last raw text
+        # soundboard hooks, set by discord_bot: sound names the AI may pick
+        # for a reply (async, guild -> list or None), and playing its pick
+        # (async, guild + sound name)
+        self.sound_names = None
+        self.play_sound = None
         self._model = None
         self._model_lock = threading.Lock()
         self._tts_queue = queue.Queue()
         self._tts_engine = None           # lazily-created, reused pyttsx3 engine (see _get_tts_engine)
+        self._piper = None                # (voice name, loaded PiperVoice)
+        self._piper_lock = threading.Lock()
+        self._piper_loading = False       # a background download/load is running
+        self._piper_failed = None         # (voice name, monotonic time it last failed to load)
         self.hallucinations = set(_BASE_HALLUCINATIONS)
         for p in load_config().get("discord", {}).get("customHallucinations", []):
             self.hallucinations.add(p.lower().strip())
@@ -298,6 +337,7 @@ class VoiceManager:
         and the server's single reconnect loop brings Steve back to it if
         the connection drops."""
         self.loop = asyncio.get_running_loop()
+        self.warm_up_tts()
         gid = channel.guild.id
         self.targets[gid] = channel
         self.reconnect_flags[gid] = True
@@ -369,7 +409,7 @@ class VoiceManager:
                 from vosk import Model, SetLogLevel
                 SetLogLevel(-1)
                 path = self._vcfg.get("voskModelPath", "")
-                p = (BASE / path).resolve() if path and not os.path.isabs(path) else path
+                p = install_path(path) if path else path
                 if not p or not os.path.isdir(str(p)):
                     # fallback: model folder shipped alongside the code (VM installs)
                     local = BASE / "vosk-model-en-us-0.42-gigaspeech"
@@ -434,7 +474,9 @@ class VoiceManager:
         prompt = f'[{name} says in the voice call]: {text}'
         await self._set_channel_status(vc.channel, "💭 Steve is thinking...")
         t0 = time.monotonic()
-        reply = await self.brain.ask(f"voice:{vc.guild.id}", prompt, "discord_voice", name)
+        sounds = await self.sound_names(vc.guild) if self.sound_names else None
+        reply = await self.brain.ask(f"voice:{vc.guild.id}", prompt, "discord_voice", name,
+                                     sounds=sounds)
         print(f"[timing] AI {time.monotonic()-t0:.1f}s | "
               f"total since silence {time.monotonic()-started:.1f}s")
         if not reply:
@@ -443,13 +485,40 @@ class VoiceManager:
         print(f"[voice] Steve: {reply}")
         await self.broadcaster.send({"type": "steve", "source": "discord",
                                      "user": name, "question": text, "text": reply})
-        self.speak(vc, reply)
+        self.speak(vc, reply)   # also plays the soundboard sound the AI picked, at its spot
 
     # ---- TTS out ----
     def speak(self, vc, text):
-        """Queue text to be spoken into the voice channel."""
-        if vc and vc.is_connected():
-            self._tts_queue.put((text, vc))
+        """Queue text to be spoken into the voice channel. A reply carrying a
+        soundboard pick (ai.Reply .sound / .sound_at) gets the sound queued at
+        its spot: Steve speaks up to there, plays it, then says the rest -
+        usually that's simply after he's finished talking."""
+        if not (vc and vc.is_connected()):
+            return
+        if not getattr(text, "sound", None) or not self.play_sound:
+            self._tts_queue.put((str(text), vc))
+            return
+        at = text.sound_at if text.sound_at is not None else len(text)
+        before, after = text[:at].strip(), text[at:].strip()
+        if before:
+            self._tts_queue.put((before, vc))
+        self._tts_queue.put((SoundCue(text.sound, pause=SOUND_GAP if after else 0), vc))
+        if after:
+            self._tts_queue.put((after, vc))
+
+    def _play_cue(self, cue, vc):
+        """Play a queued soundboard sound (from the TTS thread), then give it
+        a moment to be heard if Steve has more to say."""
+        if not self.loop or not vc.is_connected():
+            return
+        fut = asyncio.run_coroutine_threadsafe(self.play_sound(vc.guild, cue.name), self.loop)
+        try:
+            fut.result(timeout=10)
+        except Exception as e:
+            print(f"[soundboard] couldn't play {cue.name!r}: {e}")
+            return
+        if cue.pause:
+            time.sleep(cue.pause)
 
     def _schedule_status(self, channel, status):
         """Fire-and-forget channel status update from a non-async thread."""
@@ -460,7 +529,10 @@ class VoiceManager:
         while True:
             text, vc = self._tts_queue.get()
             try:
-                self._render_and_play(text, vc)
+                if isinstance(text, SoundCue):
+                    self._play_cue(text, vc)
+                else:
+                    self._render_and_play(text, vc)
             except Exception as e:
                 print(f"[voice] TTS error: {e}")
             finally:
@@ -481,7 +553,113 @@ class VoiceManager:
             self._tts_engine = pyttsx3.init()
         return self._tts_engine
 
-    def _synthesize(self, text, retry=True):
+    def use_piper(self, vcfg=None):
+        vcfg = self._vcfg if vcfg is None else vcfg
+        return str(vcfg.get("ttsEngine") or "piper").lower() == "piper"
+
+    def _synthesize(self, text):
+        """Render text to a temp WAV with the configured TTS engine, returning
+        its path or None. The better (Piper) voice falls back to the basic
+        one whenever it can't be used (still downloading, failed to load), so
+        Steve never goes silent or waits over it."""
+        vcfg = self._vcfg               # one config read per spoken line
+        if self.use_piper(vcfg):
+            try:
+                tmp = self._synthesize_piper(text, vcfg)
+                if tmp:
+                    return tmp
+            except Exception as e:
+                print(f"[voice] better voice not used for this line ({e}) - using the basic voice")
+        return self._synthesize_basic(text, vcfg)
+
+    @staticmethod
+    def _piper_name(vcfg):
+        return str(vcfg.get("piperVoice") or DEFAULT_PIPER_VOICE).strip()
+
+    def _ready_piper_voice(self, vcfg):
+        """The configured Piper voice if it's loaded. Never downloads or loads
+        on the speaking thread: if it isn't ready, this starts loading it in
+        the background and raises, so the line uses the basic voice."""
+        name = self._piper_name(vcfg)
+        loaded = self._piper
+        if loaded and loaded[0] == name:
+            return loaded[1]
+        self._start_piper_load(vcfg)
+        raise RuntimeError(f"voice {name!r} isn't ready yet")
+
+    def _start_piper_load(self, vcfg):
+        """Download (if needed) and load the configured Piper voice on a
+        background thread - one at a time, and not again for a while after a
+        failure, so a missing internet connection doesn't retry every line."""
+        name = self._piper_name(vcfg)
+        with self._piper_lock:
+            if self._piper_loading or (self._piper and self._piper[0] == name):
+                return
+            failed = self._piper_failed
+            if failed and failed[0] == name and time.monotonic() - failed[1] < PIPER_RETRY_SECONDS:
+                return
+            self._piper_loading = True
+        folder = install_path(vcfg.get("piperVoiceDir") or "./piper-voices")
+        threading.Thread(target=self._load_piper, args=(name, folder), daemon=True).start()
+
+    def _load_piper(self, name, folder):
+        try:
+            from piper import PiperVoice
+            model = folder / f"{name}.onnx"
+            if not model.is_file() or not model.with_name(model.name + ".json").is_file():
+                self._download_piper_voice(name, folder)
+            t0 = time.monotonic()
+            self._piper = (name, PiperVoice.load(model))
+            self._piper_failed = None
+            print(f"[voice] better voice ready: Piper {name} ({time.monotonic()-t0:.1f}s)")
+        except Exception as e:
+            self._piper_failed = (name, time.monotonic())
+            print(f"[voice] couldn't get the better voice ({name}) ready: {e}")
+        finally:
+            with self._piper_lock:
+                self._piper_loading = False
+
+    @staticmethod
+    def _download_piper_voice(name, folder):
+        """Fetch a Piper voice (model + config, ~20-120 MB) into `folder`. It
+        downloads into a temp folder first so an interrupted download never
+        leaves a broken half-file behind."""
+        from piper.download_voices import download_voice
+        folder.mkdir(parents=True, exist_ok=True)
+        print(f"[voice] downloading Piper voice {name} (one-time) into {folder} ...")
+        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+            download_voice(name, Path(tmp))
+            for f in Path(tmp).iterdir():
+                os.replace(f, folder / f.name)
+        print(f"[voice] downloaded Piper voice {name}")
+
+    def warm_up_tts(self):
+        """Get the better voice downloaded and loaded in the background, so
+        it's ready before Steve needs to speak."""
+        vcfg = self._vcfg
+        if self.use_piper(vcfg):
+            self._start_piper_load(vcfg)
+
+    def _synthesize_piper(self, text, vcfg):
+        from piper import SynthesisConfig
+        voice = self._ready_piper_voice(vcfg)
+        t0 = time.monotonic()
+        rate = float(vcfg.get("ttsRate", 1.0) or 1.0)
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+            tmp = f.name
+        try:
+            with wave.open(tmp, "wb") as wav:
+                voice.synthesize_wav(text, wav, syn_config=SynthesisConfig(length_scale=1.0 / max(rate, 0.1)))
+        except Exception:
+            os.unlink(tmp)
+            raise
+        print(f"[timing] TTS render (Piper) {time.monotonic()-t0:.1f}s")
+        if os.path.getsize(tmp) > 44:      # more than a bare WAV header
+            return tmp
+        os.unlink(tmp)
+        return None
+
+    def _synthesize_basic(self, text, vcfg=None, retry=True):
         """Render text to a temp WAV, returning its path or None on failure.
         pyttsx3's espeak driver on Linux occasionally has runAndWait() return
         before the background synth thread has actually finished writing the
@@ -492,7 +670,7 @@ class VoiceManager:
         reply."""
         t0 = time.monotonic()
         engine = self._get_tts_engine()
-        rate = float(self._vcfg.get("ttsRate", 1.0))
+        rate = float((self._vcfg if vcfg is None else vcfg).get("ttsRate", 1.0))
         engine.setProperty("rate", int(175 * rate))
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
             tmp = f.name
@@ -507,7 +685,7 @@ class VoiceManager:
             pass
         print("[voice] TTS produced no audio - resetting the engine" + (" and retrying" if retry else ""))
         self._tts_engine = None   # force a fresh engine, this one's in a bad state
-        return self._synthesize(text, retry=False) if retry else None
+        return self._synthesize_basic(text, vcfg, retry=False) if retry else None
 
     def _render_and_play(self, text, vc):
         ffmpeg = shutil.which("ffmpeg")

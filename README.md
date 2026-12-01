@@ -24,8 +24,21 @@ A single-process Discord bot that acts as an AI assistant for the IT Club.
   transcribes everyone locally with Vosk (no cloud STT), and only replies
   when someone actually says "steve" or "hey steve" (`voice.requireWakeWord`)
   — otherwise he just listens quietly. Replies through the AI and speaks
-  back with TTS (pyttsx3 + ffmpeg). `/leave` to kick him out,
+  back with TTS — the natural-sounding local Piper neural voice by default,
+  or the old basic pyttsx3 voice if you prefer (`/tts basic`). `/leave` to kick him out,
   `/hallucination` to teach him phrases that are actually mic noise.
+  `/soundboard <sound>` makes him play a soundboard sound (the server's own
+  or Discord's defaults) in his voice channel; `/soundboard` alone lists them.
+  While he's in voice he also picks a fitting sound **on his own** now and
+  then to go with a reply (a joke, good news, a fail). In voice it plays
+  where it fits in what he says — normally right after he finishes talking,
+  or mid-answer when the timing matters (a drumroll before a reveal); for a
+  text reply it plays as the reply is posted. Turn that off with
+  `discord.autoSoundboard`, and `discord.soundboardCooldownSeconds`
+  (default 30) limits it to one automatic sound per server per cooldown.
+  Turn on `discord.randomSoundboard` (admin UI, or `/randomsounds on`) and
+  he also plays a random sound every `discord.randomSoundIntervalMinutes`
+  (default 10) while he's in voice with people.
   Auto-reconnects if the connection drops, and auto-leaves once every human
   has left the channel.
 - **System-prompt modes** — define as many modes as you like (a relaxed
@@ -212,10 +225,13 @@ python -m unittest discover -s tests
 | `/help` | everyone | List what Steve can do |
 | `/status` | everyone | Mode, AI provider, voice status |
 | `/join` / `/leave` | everyone | Steve joins/leaves your voice channel |
+| `/soundboard [sound]` | everyone (in Steve's voice channel) | Steve plays a soundboard sound; blank lists them. Needs the **Speak** + **Use Soundboard** permissions (and **Use External Sounds** for other servers' sounds) |
 | `/hallucination [phrase]` | everyone | Teach Steve to ignore a noise phrase |
 | `/say <text>` | officer | Steve posts it on the live display |
 | `/mode <name>` | officer | Switch to any defined system-prompt mode |
 | `/addprompt <name> <prompt>` | officer | Create or update a mode's system prompt |
+| `/randomsounds <on/off> [minutes]` | officer | Random sound effects in voice, and how often |
+| `/tts better\|basic` | officer | Switch between the better (Piper neural) voice and the basic one |
 | `/reset` | officer | Clear conversation memory |
 
 ## Files
